@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Grimsfrost. All rights reserved. No copying, editing or additions, by people or AI tools,
+     without the author's written consent. See AI-POLICY.md. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ganondorf Workshop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3 29 27H3z' fill='%23c9a24a'/%3E%3Cpath d='M16 15 22.5 27h-13z' fill='%23120a0a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" class="tri"><path d="M16 2 30 28H2z"/><path d="M16 15 23 28H9z" class="cut"/></svg>
+    <div><h1>Ganondorf Workshop</h1><div class="sub" id="ver">Play as Ganondorf &middot; private editing suite</div></div>
+  </div>
+  <nav id="tabs">
+    <button data-tab="board" class="on">Board</button>
+    <button data-tab="tuning">Tuning</button>
+    <button data-tab="journey">Journey</button>
+    <button data-tab="log">Game log</button>
+  </nav>
+  <div class="status">
+    <span id="gamePill" class="pill">…</span>
+    <button id="launch" class="ghost" title="Start soh.exe">Launch game</button>
+    <button id="folder" class="ghost" title="Open the game folder">Folder</button>
+    <button id="quit" class="ghost" title="Close the Workshop">Quit</button>
+  </div>
+</header>
+
+<main>
+  <!-- BOARD -->
+  <section id="board" class="tab on">
+    <div class="bar">
+      <input id="bSearch" type="search" placeholder="Search cards…">
+      <select id="bArea"><option value="">All areas</option></select>
+      <span class="grow"></span>
+      <span id="bSaved" class="muted"></span>
+      <button id="bAdd">+ Card</button>
+      <button id="bCopy" class="gold" title="Copy the cards that need work, need testing or are planned, as a message for Claude">Copy for Claude</button>
+    </div>
+    <div id="cols" class="cols"></div>
+  </section>
+
+  <!-- TUNING -->
+  <section id="tuning" class="tab">
+    <div class="bar">
+      <input id="tSearch" type="search" placeholder="Search keys and notes… ( / )">
+      <label class="chk"><input type="checkbox" id="tChanged"> Changed only</label>
+      <label class="chk"><input type="checkbox" id="tDiff"> Differs from built-in</label>
+      <span class="grow"></span>
+      <label class="chk live" title="Save every change straight away: the game picks it up within half a second"><input type="checkbox" id="tLive"> Live</label>
+      <span id="tDirty" class="muted"></span>
+      <button id="tUndo" class="ghost" title="Throw away unsaved changes">Revert</button>
+      <button id="tBackups" class="ghost">Backups</button>
+      <button id="tSave" class="gold">Save (Ctrl+S)</button>
+    </div>
+    <div class="split">
+      <aside id="tGroups"></aside>
+      <div id="tList" class="tlist"></div>
+    </div>
+  </section>
+
+  <!-- JOURNEY -->
+  <section id="journey" class="tab">
+    <div class="bar">
+      <input id="jSearch" type="search" placeholder="Search every release note…">
+      <span class="grow"></span>
+      <span id="jStats" class="muted"></span>
+    </div>
+    <div id="jList" class="journey"></div>
+  </section>
+
+  <!-- LOG -->
+  <section id="log" class="tab">
+    <div class="bar">
+      <input id="lSearch" type="search" placeholder="Filter lines…">
+      <label class="chk"><input type="checkbox" id="lGdf" checked> Mod lines only ([Gdf…])</label>
+      <label class="chk"><input type="checkbox" id="lAuto"> Follow</label>
+      <span class="grow"></span>
+      <button id="lRefresh" class="ghost">Refresh</button>
+    </div>
+    <pre id="lText" class="logtext"></pre>
+  </section>
+</main>
+
+<!-- card editor -->
+<dialog id="cardDlg">
+  <form method="dialog" id="cardForm">
+    <h2 id="cardHead">Card</h2>
+    <label>Title<input name="title" required></label>
+    <div class="row2">
+      <label>Area<input name="area" list="areaList"></label>
+      <label>Status<select name="status"></select></label>
+      <label>Version<input name="ver" placeholder="v1.61"></label>
+    </div>
+    <label>Notes<textarea name="notes" rows="6"></textarea></label>
+    <datalist id="areaList"></datalist>
+    <div class="dlgbtns">
+      <button type="button" id="cardDel" class="danger">Delete</button>
+      <span class="grow"></span>
+      <button value="cancel" class="ghost">Cancel</button>
+      <button value="ok" class="gold">Keep</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="bkDlg">
+  <h2>Tuning backups</h2>
+  <p class="muted">A copy of your file is kept each time the Workshop saves over it (the newest 100), in <code>workshop_backups</code>.</p>
+  <div id="bkList" class="bklist"></div>
+  <div class="dlgbtns"><span class="grow"></span><button class="ghost" onclick="this.closest('dialog').close()">Close</button></div>
+</dialog>
+
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
