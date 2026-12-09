@@ -13,6 +13,7 @@
 #include "soh/ResourceManagerHelpers.h"
 #include "soh/Enhancements/Graphics/LinkGanonCape.h"
 #include "soh/Enhancements/ExtraModes/PlayAsGanondorf.h"
+#include "soh/Enhancements/ExtraModes/ZweiMode.h"
 
 #include <stdlib.h>
 #include <libultraship/bridge/consolevariablebridge.h>
@@ -1836,6 +1837,8 @@ void Player_PostLimbDrawGameplay(PlayState* play, s32 limbIndex, Gfx** dList, Ve
 
     // SoH: remember where Link's shoulders are this frame for Ganondorf's cape
     LinkGanonCape_RecordLimb(play, this, limbIndex);
+    // oot-z: Zwei's look, built on Link's limbs (drawn with the last of them)
+    Zwei_PostLimbDraw(play, this, limbIndex);
 
     if (limbIndex == PLAYER_LIMB_L_HAND) {
         MtxF sp14C;

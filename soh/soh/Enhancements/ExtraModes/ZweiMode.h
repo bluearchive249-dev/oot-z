@@ -19,6 +19,13 @@ extern "C" {
 s32 Zwei_Active(void);
 // Player_Update, with the input Link is about to act on: Zwei's moves in place of the sword and shield
 void Zwei_FilterInput(PlayState* play, Player* player, Input* input);
+// His pistols are in his hands (he's shooting, or just was)
+s32 Zwei_GunsOut(void);
+
+// ZweiModel.cpp: Zwei's look, built on Link's limbs (Player_PostLimbDrawGameplay, each limb)
+void Zwei_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex);
+// The cigarette's tip as drawn this frame (false: not drawn)
+s32 Zwei_GetCigaretteTip(Vec3f* out);
 
 #ifdef __cplusplus
 }

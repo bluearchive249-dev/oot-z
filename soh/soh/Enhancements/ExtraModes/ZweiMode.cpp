@@ -81,6 +81,7 @@ struct ZweiState {
     u8 hand = 0;          // 0 left, 1 right: the next to fire
     s16 fireCd = 0;
     s16 rHeld = 0;
+    s16 gunsOutT = 0;     // his pistols in his hands a while after a shot
     s16 smokeT = 0;
 };
 ZweiState sZ;
@@ -253,6 +254,7 @@ Vec3f Muzzle(Player* p, u8 hand) {
 }
 
 void Fire(PlayState* play, Player* p) {
+    sZ.gunsOutT = (s16)Tune("zwei.guns_out", 60.0f, 0, 6000);
     u8 hand = sZ.hand;
     sZ.hand ^= 1;
     Vec3f from = Muzzle(p, hand);
@@ -575,6 +577,9 @@ void ReadMoves(PlayState* play, Player* p, Input* input) {
     }
 
     // the pistols: R, left and right in turn; held, a burst
+    if (sZ.gunsOutT > 0) {
+        sZ.gunsOutT--;
+    }
     if (sZ.fireCd > 0) {
         sZ.fireCd--;
     }
@@ -629,14 +634,18 @@ void Smoke(PlayState* play, Player* p) {
         (p->stateFlags1 & PLAYER_STATE1_FIRST_PERSON)) {
         return;
     }
-    Vec3f head = p->bodyPartsPos[PLAYER_BODYPART_HEAD];
-    if ((head.y == 0.0f) || (Math_Vec3f_DistXYZ(&head, &p->actor.world.pos) > 200.0f)) {
-        return; // (not drawn yet)
+    Vec3f tip;
+    if (!Zwei_GetCigaretteTip(&tip)) {
+        // (Zwei's model off: at Link's mouth)
+        Vec3f head = p->bodyPartsPos[PLAYER_BODYPART_HEAD];
+        if ((head.y == 0.0f) || (Math_Vec3f_DistXYZ(&head, &p->actor.world.pos) > 200.0f)) {
+            return; // (not drawn yet)
+        }
+        s16 yaw = p->actor.shape.rot.y;
+        f32 ahead = GdfTune("zwei.cig_ahead", 9.0f);
+        tip = { head.x + Math_SinS(yaw) * ahead, head.y + GdfTune("zwei.cig_up", -4.0f),
+                head.z + Math_CosS(yaw) * ahead };
     }
-    s16 yaw = p->actor.shape.rot.y;
-    f32 ahead = GdfTune("zwei.cig_ahead", 9.0f);
-    Vec3f tip = { head.x + Math_SinS(yaw) * ahead, head.y + GdfTune("zwei.cig_up", -4.0f),
-                  head.z + Math_CosS(yaw) * ahead };
 
     // the ember, now and then
     if ((play->gameplayFrames % (u32)Tune("zwei.ember_every", 12.0f, 1, 600)) == 0) {
@@ -762,4 +771,8 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
         input->cur.button = input->press.button = input->rel.button = 0;
         input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
     }
+}
+
+extern "C" s32 Zwei_GunsOut(void) {
+    return Zwei_Active() && (sZ.gunsOutT > 0);
 }
