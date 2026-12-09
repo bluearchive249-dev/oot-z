@@ -5,7 +5,8 @@
 // bones are Link's own (where his limbs are this frame, and how they're turned), so every animation of Link's moves
 // him. Below the waist the coat hangs from his hips (swinging back as he runs), not from his legs.
 // Flat shaded, a colour a face (the model's texture, as a small palette). His cigarette and his two pistols are added
-// here: the pistols in his hands while he shoots, at his hips when not. Scaled up about his feet (zwei.scale).
+// here: the pistols in his hands while he shoots, at his hips when not. His own proportions (Link gives the turns, not
+// the lengths: a child Link no different), zwei.height tall, his soles on the floor.
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
 #include "soh/frame_interpolation.h"
@@ -278,7 +279,21 @@ void BuildZwei(PlayState* play, Player* p) {
         fr[ZB_HANG] = MakeFrameDir(waist, down, kZweiBoneLen[ZB_HANG] * s, Ortho(tf, worldUp, F));
     }
 
+    // Zwei's own skeleton: each bone turned as Link's is this frame, but as long as the model's, and where the model
+    // has it on its parent (so a child Link's short limbs don't squash him). His height: zwei.height
+    s = MT("zwei.height", 74.0f) / kZweiModelHeight;
+    for (s32 b = 0; b < ZB_COUNT; b++) {
+        fr[b].len = kZweiBoneLen[b] * s;
+        s32 parent = kZweiBoneParent[b];
+        if (parent >= 0) {
+            const Frame& pf = fr[parent];
+            const f32* st = kZweiBoneStart[b];
+            fr[b].a = Add(pf.a, Add(Mul(pf.u, st[0] * pf.len), Add(Mul(pf.f, st[1] * s), Mul(pf.r, st[2] * s))));
+        }
+    }
+
     // every vertex, on its bones
+    f32 lowest = 1e9f;
     for (s32 g = 0; g < kGroupCount; g++) {
         const ZweiGroup& grp = kZweiGroups[g];
         auto& out = sTris[g];
@@ -297,6 +312,7 @@ void BuildZwei(PlayState* play, Player* p) {
                     pos = Add(pos, Mul(q, b.w));
                 }
                 tri.p[k] = pos;
+                lowest = MIN(lowest, pos.y);
                 if (k == 0) {
                     const Frame& f = fr[v.bone];
                     tri.n = Norm(Add(Mul(f.u, v.n[0]), Add(Mul(f.f, v.n[1]), Mul(f.r, v.n[2]))));
@@ -327,14 +343,15 @@ void BuildZwei(PlayState* play, Player* p) {
         Vec3f tr = Cross(tu, tf);
         for (s32 i = 0; i < 2; i++) {
             Vec3f grip, fwd, up;
+            const Frame& hand = fr[ZB_L_HAND + i * 3];
+            const Frame& thigh = fr[ZB_L_THIGH + i * 3];
             if (Zwei_GunsOut()) {
-                Vec3f fore = Norm(Sub(wr[i], el[i]), F);
-                grip = Add(wr[i], Mul(fore, MT("zwei.model.gun_in_hand", 0.03f) * s));
+                grip = Add(hand.a, Mul(hand.u, MT("zwei.model.gun_in_hand", 0.03f) * s));
                 fwd = F;
                 up = Ortho(worldUp, fwd, worldUp);
             } else {
-                Vec3f side = Norm(Sub(hips[i], waist), tr);
-                grip = Add(Add(hips[i], Mul(side, 0.035f * s)), Mul(tu, 0.01f * s));
+                Vec3f side = Norm(Sub(thigh.a, fr[ZB_TRUNK_LO].a), tr);
+                grip = Add(Add(thigh.a, Mul(side, 0.035f * s)), Mul(tu, 0.01f * s));
                 fwd = Vec3f{ 0.0f, -1.0f, 0.0f };
                 up = Ortho(Mul(F, -1.0f), fwd, F);
             }
@@ -354,6 +371,24 @@ void BuildZwei(PlayState* play, Player* p) {
         }
         sMuzzleValid = Zwei_GunsOut();
     }
+
+    // stood on the floor: his soles where Link's feet are (in the air, as high over his waist as when he last stood)
+    static f32 sDrop = 0.0f;
+    bool grounded = (p->actor.bgCheckFlags & BGCHECKFLAG_GROUND) && (lowest < 1e8f);
+    if (grounded) {
+        sDrop = p->actor.world.pos.y - lowest;
+    }
+    Vec3f d = { 0.0f, sDrop, 0.0f };
+    for (auto& g : sTris) {
+        for (ZTri& t : g) {
+            for (Vec3f& q : t.p) {
+                q = Add(q, d);
+            }
+        }
+    }
+    sCigTip = Add(sCigTip, d);
+    sMuzzle[0] = Add(sMuzzle[0], d);
+    sMuzzle[1] = Add(sMuzzle[1], d);
 }
 
 } // namespace
@@ -364,7 +399,7 @@ void BuildZwei(PlayState* play, Player* p) {
 static void DrawZwei(PlayState* play, Player* p) {
     GraphicsContext* gfxCtx = play->state.gfxCtx;
     Vec3f o = p->actor.world.pos;
-    f32 scale = MT("zwei.scale", 1.15f);
+    f32 scale = MT("zwei.scale", 1.0f);
     // (vertices are tenths of a unit, about his feet: fine enough, and well inside the vertex range)
     const f32 kRes = 10.0f;
 
@@ -510,7 +545,7 @@ extern "C" s32 Zwei_GetCigaretteTip(Vec3f* out) {
         return false;
     }
     Player* p = GET_PLAYER(gPlayState);
-    f32 scale = GdfTune("zwei.scale", 1.15f);
+    f32 scale = GdfTune("zwei.scale", 1.0f);
     Vec3f o = p->actor.world.pos;
     *out = Add(o, Mul(Sub(sCigTip, o), scale));
     return true;
@@ -522,7 +557,7 @@ extern "C" s32 Zwei_GetMuzzle(s32 hand, Vec3f* out) {
         return false;
     }
     Player* p = GET_PLAYER(gPlayState);
-    f32 scale = GdfTune("zwei.scale", 1.15f);
+    f32 scale = GdfTune("zwei.scale", 1.0f);
     Vec3f o = p->actor.world.pos;
     *out = Add(o, Mul(Sub(sMuzzle[hand], o), scale));
     return true;

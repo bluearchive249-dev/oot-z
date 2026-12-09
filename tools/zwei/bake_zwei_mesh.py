@@ -202,6 +202,17 @@ def main(src, dst):
         o.write("// %d faces, %d palette colours\n\n" % (len(I), len(used)))
         o.write("static const f32 kZweiModelTrunk = %.6ff; // (waist to shoulders, model units)\n" % trunk)
         o.write("static const f32 kZweiBoneLen[ZB_COUNT] = {%s};\n" % ", ".join("%.6ff" % FR[i][4] for i in range(len(BONES))))
+        # each bone's start in its parent's frame (along as a fraction of the parent, front, side): Zwei's own
+        # proportions, posed by Link's turns
+        o.write("static const s8 kZweiBoneParent[ZB_COUNT] = {%s};\n" % ", ".join(str(-1 if b[3] is None else b[3]) for b in BONES))
+        starts = []
+        for i, b in enumerate(BONES):
+            if b[3] is None:
+                starts.append((0.0, 0.0, 0.0))
+            else:
+                starts.append(local(J[b[1]], b[3]))
+        o.write("static const f32 kZweiBoneStart[ZB_COUNT][3] = {%s};\n" % ", ".join("{%.5ff, %.5ff, %.5ff}" % st for st in starts))
+        o.write("static const f32 kZweiModelHeight = %.6ff; // (soles to crown)\n" % (J["headTop"][1] - min(P[:, 1])))
         o.write("static const f32 kZweiMouth[3] = {%.6ff, %.6ff, %.6ff}; // (on the head bone: along, front, side)\n"
                 % local(np.array([0.012, 0.372, 0.075]), 3))
         o.write("\n// a vertex: up to two bones, each (bone, weight, along (a fraction of it), front, side); the face's bone"

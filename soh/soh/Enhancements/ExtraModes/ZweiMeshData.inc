@@ -4,6 +4,9 @@
 
 static const f32 kZweiModelTrunk = 0.240208f; // (waist to shoulders, model units)
 static const f32 kZweiBoneLen[ZB_COUNT] = {0.120000f, 0.120416f, 0.055902f, 0.132518f, 0.165227f, 0.131529f, 0.060828f, 0.165227f, 0.131624f, 0.060828f, 0.241039f, 0.233506f, 0.165227f, 0.241039f, 0.233506f, 0.165227f, 0.350000f};
+static const s8 kZweiBoneParent[ZB_COUNT] = {-1, 0, 1, 2, 1, 4, 5, 1, 7, 8, 0, 10, 11, 0, 13, 14, 0};
+static const f32 kZweiBoneStart[ZB_COUNT][3] = {{0.00000f, 0.00000f, 0.00000f}, {1.00000f, 0.00000f, 0.00000f}, {1.00000f, 0.00000f, 0.00000f}, {1.00000f, -0.00000f, 0.00000f}, {1.00690f, -0.00997f, 0.11000f}, {1.00000f, 0.00000f, 0.00000f}, {1.00000f, 0.00000f, 0.00000f}, {1.00690f, -0.00997f, -0.11000f}, {1.00000f, 0.00000f, 0.00000f}, {1.00000f, 0.00000f, 0.00000f}, {0.00000f, 0.00000f, 0.05500f}, {1.00000f, 0.00000f, 0.00000f}, {1.00000f, 0.00000f, 0.00000f}, {0.00000f, 0.00000f, -0.05500f}, {1.00000f, 0.00000f, 0.00000f}, {1.00000f, 0.00000f, -0.00000f}, {0.00000f, 0.00000f, 0.00000f}};
+static const f32 kZweiModelHeight = 0.952807f; // (soles to crown)
 static const f32 kZweiMouth[3] = {0.138773f, 0.058445f, 0.012000f}; // (on the head bone: along, front, side)
 
 // a vertex: up to two bones, each (bone, weight, along (a fraction of it), front, side); the face's bone and its normal there (along, front, side)
