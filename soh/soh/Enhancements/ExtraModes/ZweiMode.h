@@ -3,7 +3,9 @@
 
 // oot-z, "Zwei mode": this build plays as Zwei, a gunslinger and kickboxer (the author's own character). Link's body
 // for now (his model comes later), Ganondorf's systems off, and Zwei's moveset in place of the sword and shield:
-//   B             kickboxing: jab, cross, hook, roundhouse (pressed in a row)
+//   B, B, B...    an eight-blow chain, as far as B is pressed: jab, cross, hook, uppercut, spinning roundhouse,
+//                 pistol-whip (both barrels point blank), flying knee, the execution. On monsters and NPCs alike:
+//                 blood, hit-stop, the screen shaking; NPCs knocked back, launched, ragdolled
 //   Z + back + B  spinning back kick (targeting, the stick pulled away from the foe)
 //   B in the air  flying knee
 //   L + B         sweep

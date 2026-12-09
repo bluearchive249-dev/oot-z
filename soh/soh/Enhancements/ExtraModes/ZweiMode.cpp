@@ -23,6 +23,7 @@ extern "C" {
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "GanondorfTuning.h"
 #include "GanondorfLegendLink.h"
+#include "GanondorfRagdoll.h"
 #include "ZweiMode.h"
 extern PlayState* gPlayState;
 void Player_PlayVoiceSfx(Player* player, u16 sfxId);
@@ -54,10 +55,16 @@ void SuspendGanondorf() {
 
 enum Move : u8 {
     ZM_NONE,
+    // the chain, B after B
     ZM_JAB,
     ZM_CROSS,
     ZM_HOOK,
-    ZM_ROUNDHOUSE,
+    ZM_UPPERCUT,
+    ZM_SPIN,
+    ZM_WHIP,
+    ZM_FLYKNEE,
+    ZM_EXECUTE,
+    // on their own
     ZM_BACKKICK,
     ZM_KNEE,
     ZM_SWEEP,
@@ -74,8 +81,13 @@ struct ZweiState {
     f32 vy = 0.0f;
     bool pin = false;
     bool soft = false;    // coming down after a move in the air: no fall damage
-    u8 combo = 0;         // the next blow of the jab-cross-hook-roundhouse
-    s16 comboWindow = 0;
+    bool queued = false;  // B pressed during a blow: the chain goes on
+    s16 stop = 0;         // hit-stop frames left
+    Actor* npcHit[8] = {}; // (the NPCs this blow has hit: once each)
+    s32 npcHits = 0;
+    s16 slowT = 0;        // the execution: the world slowed
+    s16 redT = 0;         // ... and the screen red
+    s16 puffT = 0;        // ... and a long drag on the cigarette after
     s16 moveCd = 0;
     // pistols
     u8 hand = 0;          // 0 left, 1 right: the next to fire
@@ -375,38 +387,60 @@ void UpdateBullets(PlayState* play, Player* p) {
     }
 }
 
-// ---- The kickboxing ----
+// ---- The kickboxing: an eight-blow chain on B, as far as B is pressed ----
+//
+// Each press of B while a blow is under way queues the next; let it go and the chain ends where it is:
+//   1 jab   2 cross   3 hook   4 uppercut (up off their feet)   5 spinning roundhouse (all round him)
+//   6 pistol-whip, both barrels point blank   7 flying knee   8 the execution: up, and down on them heel first,
+//   the ground bursting, the world slowed, the screen red
+// Every blow lands on monsters (as the game's own blows do) and on NPCs, the green-target folk, alike (his own: blood,
+// knocked back, launched; the execution throws them, ragdolled, and with zwei.kill_npcs on, they don't get up).
+// Blood on every hit, hit-stop, the screen shaking harder down the chain.
 
 struct MoveDef {
     const char* anim;
-    const char* key;      // its tuning keys: zwei.<key>_damage, _hit (the frame it lands), _len, _reach, _step
+    const char* key;      // its tuning keys: zwei.<key>_damage, _hit (the frame it lands), _len, _reach, _step...
     f32 damage;
     s16 hit;
     s16 len;
     f32 reach;
-    f32 height;           // where it lands: so high on him
+    f32 height;           // where it lands: so high on them
     f32 step;             // how far he steps in, a frame, up to the blow
     u32 dmg;
     u16 voice;
     u16 swish;
+    s16 blood;            // drops of blood a hit
+    s16 stop;             // hit-stop frames
+    s16 shake;            // the screen's shake
+    f32 push;             // how hard an NPC is knocked back (up, for the uppercut)
+    bool aoe;             // all round him, not just ahead
 };
 
 const MoveDef sMoves[] = {
     {},
-    { gPlayerAnim_link_fighter_pierce_kiru, "jab", 1.0f, 3, 10, 45.0f, 45.0f, 4.0f, DMG_SLASH_KOKIRI, 0,
-      NA_SE_IT_SWORD_SWING },
-    { gPlayerAnim_link_fighter_normal_kiru, "cross", 1.0f, 4, 12, 50.0f, 45.0f, 5.0f, DMG_SLASH_KOKIRI,
-      NA_SE_VO_LI_SWORD_N, NA_SE_IT_SWORD_SWING },
-    { gPlayerAnim_link_fighter_Lside_kiru, "hook", 2.0f, 5, 14, 50.0f, 45.0f, 4.0f, DMG_SLASH_MASTER, 0,
-      NA_SE_IT_SWORD_SWING_HARD },
-    { gPlayerAnim_link_fighter_turn_kiruR, "roundhouse", 3.0f, 8, 20, 60.0f, 40.0f, 3.0f, DMG_JUMP_MASTER,
-      NA_SE_VO_LI_SWORD_L, NA_SE_IT_HAMMER_SWING },
+    { gPlayerAnim_link_fighter_pierce_kiru, "jab", 1.0f, 3, 10, 45.0f, 45.0f, 5.0f, DMG_SLASH_KOKIRI, 0,
+      NA_SE_IT_SWORD_SWING, 8, 2, 1, 4.0f, false },
+    { gPlayerAnim_link_fighter_normal_kiru, "cross", 1.0f, 4, 11, 50.0f, 45.0f, 5.0f, DMG_SLASH_KOKIRI,
+      NA_SE_VO_LI_SWORD_N, NA_SE_IT_SWORD_SWING, 10, 2, 1, 5.0f, false },
+    { gPlayerAnim_link_fighter_Lside_kiru, "hook", 2.0f, 5, 13, 50.0f, 45.0f, 4.0f, DMG_SLASH_MASTER, 0,
+      NA_SE_IT_SWORD_SWING_HARD, 16, 3, 2, 7.0f, false },
+    { gPlayerAnim_link_fighter_Rside_kiru, "uppercut", 2.0f, 5, 15, 45.0f, 40.0f, 4.0f, DMG_JUMP_MASTER,
+      NA_SE_VO_LI_SWORD_L, NA_SE_IT_SWORD_SWING_HARD, 22, 4, 3, 10.0f, false },
+    { gPlayerAnim_link_fighter_turn_kiruR, "spin", 3.0f, 8, 18, 0.0f, 40.0f, 2.0f, DMG_JUMP_MASTER,
+      NA_SE_VO_LI_SWORD_L, NA_SE_IT_HAMMER_SWING, 18, 4, 3, 9.0f, true },
+    { gPlayerAnim_link_fighter_Lside_kiru, "whip", 2.0f, 4, 22, 45.0f, 45.0f, 4.0f, DMG_HAMMER_SWING, 0,
+      NA_SE_IT_SWORD_SWING_HARD, 20, 3, 3, 8.0f, false },
+    { gPlayerAnim_link_fighter_jump_kiru_finsh, "flyknee", 4.0f, 7, 22, 50.0f, 40.0f, 9.0f, DMG_JUMP_MASTER,
+      NA_SE_VO_LI_SWORD_L, NA_SE_IT_SWORD_SWING_HARD, 28, 5, 4, 11.0f, false },
+    { gPlayerAnim_link_fighter_Lpower_jump_kiru, "execute", 10.0f, 18, 42, 0.0f, 30.0f, 0.0f, DMG_HAMMER_JUMP,
+      NA_SE_VO_LI_SWORD_L, NA_SE_IT_HAMMER_SWING, 60, 8, 8, 16.0f, true },
+    // (outside the chain)
     { gPlayerAnim_link_fighter_turn_kiruR, "backkick", 4.0f, 10, 22, 60.0f, 40.0f, 2.0f, DMG_JUMP_MASTER,
-      NA_SE_VO_LI_SWORD_L, NA_SE_IT_HAMMER_SWING },
+      NA_SE_VO_LI_SWORD_L, NA_SE_IT_HAMMER_SWING, 20, 4, 3, 10.0f, false },
     { gPlayerAnim_link_fighter_jump_kiru_finsh, "knee", 4.0f, 6, 24, 50.0f, 35.0f, 9.0f, DMG_JUMP_MASTER,
-      NA_SE_VO_LI_SWORD_L, NA_SE_IT_SWORD_SWING_HARD },
+      NA_SE_VO_LI_SWORD_L, NA_SE_IT_SWORD_SWING_HARD, 22, 4, 3, 9.0f, false },
     { gPlayerAnim_link_fighter_Rside_kiru, "sweep", 2.0f, 6, 18, 55.0f, 5.0f, 2.0f, DMG_HAMMER_SWING,
-      NA_SE_VO_LI_SWORD_N, NA_SE_IT_HAMMER_SWING },
+      NA_SE_VO_LI_SWORD_N, NA_SE_IT_HAMMER_SWING, 14, 3, 2, 6.0f, false },
 };
 
 f32 MoveTune(u8 move, const char* what, f32 def) {
@@ -438,6 +472,207 @@ void HandsFree(Player* p) {
     }
 }
 
+// ---- Blood ----
+
+void Blood(PlayState* play, Vec3f at, Vec3f dir, s32 drops, f32 force) {
+    static Color_RGBA8 prim = { 170, 0, 0, 255 };
+    static Color_RGBA8 env = { 70, 0, 0, 255 };
+    Vec3f accel = { 0.0f, -0.9f, 0.0f };
+    drops = (s32)(drops * GdfTune("zwei.gore", 1.0f));
+    for (s32 i = 0; i < drops; i++) {
+        Vec3f vel = { dir.x * force * Rand_ZeroFloat(1.2f) + Rand_CenteredFloat(force * 0.9f),
+                      Rand_ZeroFloat(force * 0.8f) + 1.5f,
+                      dir.z * force * Rand_ZeroFloat(1.2f) + Rand_CenteredFloat(force * 0.9f) };
+        EffectSsDtBubble_SpawnCustomColor(play, &at, &vel, &accel, &prim, &env, (s16)(Rand_ZeroFloat(40.0f) + 30.0f),
+                                          (s16)(Rand_ZeroFloat(12.0f) + 16.0f), false);
+    }
+}
+
+// A pool of it, where they are
+void BloodPool(PlayState* play, Vec3f at, s32 drops, f32 spread) {
+    static Color_RGBA8 prim = { 150, 0, 0, 255 };
+    static Color_RGBA8 env = { 60, 0, 0, 255 };
+    Vec3f zero = { 0.0f, 0.0f, 0.0f };
+    drops = (s32)(drops * GdfTune("zwei.gore", 1.0f));
+    for (s32 i = 0; i < drops; i++) {
+        Vec3f pos = { at.x + Rand_CenteredFloat(spread), at.y + 1.0f, at.z + Rand_CenteredFloat(spread) };
+        Vec3f slow = { Rand_CenteredFloat(1.5f), 0.0f, Rand_CenteredFloat(1.5f) };
+        EffectSsDtBubble_SpawnCustomColor(play, &pos, &slow, &zero, &prim, &env, (s16)(Rand_ZeroFloat(60.0f) + 80.0f),
+                                          60, false);
+    }
+}
+
+// A big red burst (the execution, a kill)
+void BloodBurst(PlayState* play, Vec3f at) {
+    Vec3f zero = { 0.0f, 0.0f, 0.0f };
+    EffectSsDeadDb_Spawn(play, &at, &zero, &zero, 160, 0, 170, 0, 0, 255, 90, 0, 0, 1, 9, false);
+}
+
+// ---- NPCs: his own blows on them (the game gives them none) ----
+
+struct Launch {
+    Actor* actor = nullptr;
+    s16 scene = -1;
+    s16 timer = 0;
+    u8 state = 0;   // 1 flying, 2 down
+    bool landed = false;
+    bool dies = false;
+};
+constexpr s32 kLaunchSlots = 3; // (ragdoll slots 1-3: Ganondorf's fists' own, his systems are off here)
+Launch sLaunch[kLaunchSlots];
+
+struct Push {
+    Actor* actor = nullptr;
+    Vec3f vel = { 0.0f, 0.0f, 0.0f };
+    s16 t = 0;
+};
+Push sPush[8];
+
+bool NpcAlive(PlayState* play, Actor* a) {
+    for (Actor* it = play->actorCtx.actorLists[ACTORCAT_NPC].head; it != nullptr; it = it->next) {
+        if (it == a) {
+            return it->update != nullptr;
+        }
+    }
+    return false;
+}
+
+bool Launched(Actor* a) {
+    for (const Launch& l : sLaunch) {
+        if ((l.state != 0) && (l.actor == a)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void KnockNpc(Actor* a, Vec3f vel) {
+    Push* slot = &sPush[0];
+    for (Push& p : sPush) {
+        if ((p.actor == a) || (p.t <= 0)) {
+            slot = &p;
+            break;
+        }
+    }
+    slot->actor = a;
+    slot->vel = vel;
+    slot->t = 10;
+}
+
+void LaunchNpc(PlayState* play, Actor* a, Vec3f vel, bool dies) {
+    if (Launched(a) || (GdfTune("zwei.ragdolls", 1.0f) == 0.0f)) {
+        KnockNpc(a, vel);
+        return;
+    }
+    for (s32 i = 0; i < kLaunchSlots; i++) {
+        Launch& l = sLaunch[i];
+        if (l.state != 0) {
+            continue;
+        }
+        l = Launch();
+        l.actor = a;
+        l.scene = play->sceneNum;
+        l.state = 1;
+        l.dies = dies;
+        GdfRagdoll_BeginSlot(i + 1, a, &vel);
+        return;
+    }
+    KnockNpc(a, vel);
+}
+
+void KillNpc(PlayState* play, Actor* a) {
+    Vec3f mid = { a->world.pos.x, (a->world.pos.y + MAX(a->focus.pos.y, a->world.pos.y + 30.0f)) * 0.5f,
+                  a->world.pos.z };
+    Vec3f up = { 0.0f, 0.0f, 0.0f };
+    Blood(play, mid, up, 40, 8.0f);
+    BloodBurst(play, mid);
+    BloodPool(play, a->world.pos, 14, 40.0f);
+    SoundSource_PlaySfxAtFixedWorldPos(play, &mid, 40, NA_SE_EN_EXTINCT);
+    Actor_Kill(a);
+}
+
+void UpdateNpcs(PlayState* play) {
+    for (Push& p : sPush) {
+        if (p.t <= 0) {
+            continue;
+        }
+        p.t--;
+        if (!NpcAlive(play, p.actor) || Launched(p.actor)) {
+            p.t = 0;
+            continue;
+        }
+        p.actor->world.pos.x += p.vel.x;
+        p.actor->world.pos.z += p.vel.z;
+        p.vel.x *= 0.75f;
+        p.vel.z *= 0.75f;
+    }
+    for (s32 i = 0; i < kLaunchSlots; i++) {
+        Launch& l = sLaunch[i];
+        Actor* a = l.actor;
+        if (l.state == 0) {
+            continue;
+        }
+        bool alive = (l.scene == play->sceneNum) && NpcAlive(play, a);
+        if (!alive || (GdfRagdoll_StateSlot(i + 1, a) == 0)) {
+            if (alive) {
+                a->freezeTimer = 0;
+            }
+            GdfRagdoll_CancelSlot(i + 1);
+            l = Launch();
+            continue;
+        }
+        if (GdfRagdoll_StateSlot(i + 1, a) == 3) {
+            continue; // (getting up)
+        }
+        a->freezeTimer = 2;
+        l.timer++;
+        if (GdfRagdoll_StateSlot(i + 1, a) == 1) {
+            GdfRagdoll_StepSlot(play, i + 1);
+            continue;
+        }
+        if (GdfRagdoll_StepSlot(play, i + 1)) {
+            // (down hard: a splash of it)
+            GdfRagdoll_AnchorSlot(play, i + 1, &a->world.pos);
+            BloodPool(play, a->world.pos, 8, 30.0f);
+            Actor_RequestQuakeAndRumble(a, play, 2, 4);
+            l.landed = true;
+        }
+        GdfRagdoll_AnchorSlot(play, i + 1, &a->world.pos);
+        a->shape.rot.x = a->world.rot.x = 0;
+        a->shape.rot.z = a->world.rot.z = 0;
+        a->velocity = { 0.0f, 0.0f, 0.0f };
+        a->speedXZ = 0.0f;
+        a->prevPos = a->world.pos;
+        a->focus.pos = a->world.pos;
+        if (l.state == 1) {
+            if (((l.timer > 20) && (GdfRagdoll_MaxSpeedSlot(i + 1) < 0.8f)) || (l.timer > 90)) {
+                if (l.dies && (GdfTune("zwei.kill_npcs", 1.0f) != 0.0f)) {
+                    GdfRagdoll_CancelSlot(i + 1);
+                    KillNpc(play, a);
+                    l = Launch();
+                    continue;
+                }
+                l.state = 2;
+                l.timer = 0;
+            }
+        } else if (l.timer >= (s16)Tune("zwei.npc_down", 60.0f, 1, 6000)) {
+            Actor_SpawnFloorDustRing(play, a, &a->world.pos, 20.0f, 6, 3.0f, 300, 15, false);
+            a->freezeTimer = 0;
+            GdfRagdoll_GetUpSlot(i + 1);
+        }
+    }
+}
+
+// The green-target folk in a blow's reach: NPCs, and whatever non-hostile he's locked on to
+bool IsNpcTarget(Player* p, Actor* a) {
+    if ((a == nullptr) || (a->update == nullptr) || (a == &p->actor)) {
+        return false;
+    }
+    return (a->category == ACTORCAT_NPC);
+}
+
+// ---- The blows ----
+
 void StartMove(PlayState* play, Player* p, u8 move) {
     const MoveDef& m = sMoves[move];
 
@@ -445,8 +680,30 @@ void StartMove(PlayState* play, Player* p, u8 move) {
     sZ.t = 0;
     sZ.struck = false;
     sZ.pin = false;
+    sZ.stop = 0;
+    sZ.queued = false;
+    sZ.npcHits = 0;
     sZ.foe = Targeted(p);
-    if ((sZ.foe != nullptr) && Hostile(sZ.foe)) {
+    if ((sZ.foe == nullptr) || !(Hostile(sZ.foe) || IsNpcTarget(p, sZ.foe))) {
+        // (none locked on: the nearest in reach, in front first)
+        sZ.foe = nullptr;
+        f32 best = GdfTune("zwei.magnet_range", 160.0f);
+        for (s32 cat : { ACTORCAT_ENEMY, ACTORCAT_BOSS, ACTORCAT_NPC }) {
+            for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
+                if ((a->update == nullptr) || ((cat != ACTORCAT_NPC) && !Hostile(a))) {
+                    continue;
+                }
+                f32 d = Actor_WorldDistXZToActor(&p->actor, a);
+                s16 off = (s16)(Actor_WorldYawTowardActor(&p->actor, a) - p->actor.shape.rot.y);
+                d *= (ABS(off) < 0x3000) ? 1.0f : 1.8f;
+                if (d < best) {
+                    best = d;
+                    sZ.foe = a;
+                }
+            }
+        }
+    }
+    if (sZ.foe != nullptr) {
         Face(p, Actor_WorldYawTowardActor(&p->actor, sZ.foe));
     }
     sZ.startYaw = p->actor.shape.rot.y;
@@ -461,87 +718,212 @@ void StartMove(PlayState* play, Player* p, u8 move) {
     if (m.voice != 0) {
         Player_PlayVoiceSfx(p, m.voice);
     }
-    if (move == ZM_KNEE) {
-        // (up and in, knee first)
-        sZ.y = p->actor.world.pos.y;
+    sZ.y = p->actor.world.pos.y;
+    if ((move == ZM_KNEE) || (move == ZM_FLYKNEE)) {
         sZ.vy = MoveTune(move, "lift", 7.0f);
         sZ.pin = true;
+    } else if (move == ZM_EXECUTE) {
+        sZ.vy = MoveTune(move, "lift", 11.0f);
+        sZ.pin = true;
+    } else if (move == ZM_UPPERCUT) {
+        sZ.vy = MoveTune(move, "lift", 4.0f);
+        sZ.pin = true;
+    } else if (move == ZM_WHIP) {
+        sZ.gunsOutT = (s16)Tune("zwei.guns_out", 60.0f, 0, 6000);
     }
 }
 
 void EndMove(PlayState* play, Player* p) {
-    bool air = (sZ.move == ZM_KNEE);
-
     sZ.move = ZM_NONE;
     sZ.pin = false;
-    sZ.moveCd = (s16)Tune("zwei.move_wait", 2.0f, 0, 600);
+    sZ.moveCd = (s16)Tune("zwei.move_wait", 1.0f, 0, 600);
     p->stateFlags3 &= ~PLAYER_STATE3_PAUSE_ACTION_FUNC;
     p->actor.velocity.y = 0.0f;
     p->fallStartHeight = (s16)p->actor.world.pos.y;
     p->fallDistance = 0;
-    if (air && !Grounded(p)) {
+    if (!Grounded(p)) {
         sZ.soft = true;
     }
     play->func_11D54(p, play); // (back to standing ready)
 }
 
+// A hit landed (on a monster or an NPC): blood, hit-stop, the shake; the NPCs knocked about
+void Connect(PlayState* play, Player* p, Actor* a, const MoveDef& m) {
+    Vec3f at = { a->world.pos.x, (a->world.pos.y + MAX(a->focus.pos.y, a->world.pos.y + 20.0f)) * 0.5f,
+                 a->world.pos.z };
+    s16 away = Actor_WorldYawTowardActor(&p->actor, a);
+    Vec3f dir = { Math_SinS(away), 0.0f, Math_CosS(away) };
+
+    Blood(play, at, dir, m.blood, 4.0f + m.push * 0.4f);
+    if (m.blood >= 20) {
+        BloodPool(play, a->world.pos, m.blood / 5, 25.0f);
+    }
+    EffectSsHitMark_SpawnFixedScale(play, 0, &at);
+    Audio_PlayActorSound2(&p->actor, NA_SE_PL_BODY_HIT);
+    if (m.stop >= 4) {
+        Audio_PlayActorSound2(&p->actor, NA_SE_IT_HAMMER_HIT);
+    }
+    sZ.stop = MAX(sZ.stop, (s16)(m.stop * GdfTune("zwei.hitstop", 1.0f)));
+    a->freezeTimer = MAX(a->freezeTimer, sZ.stop);
+    Actor_RequestQuakeAndRumble(&p->actor, play, m.shake, 4 + m.shake);
+    Rumble_Request(0.0f, (u8)MIN(80 + m.shake * 20, 255), (u8)(4 + m.shake), 40);
+}
+
+void HitNpcs(PlayState* play, Player* p, Vec3f at, f32 radius, const MoveDef& m) {
+    for (Actor* a = play->actorCtx.actorLists[ACTORCAT_NPC].head; a != nullptr; a = a->next) {
+        if (!IsNpcTarget(p, a) || (sZ.npcHits >= 8)) {
+            continue;
+        }
+        bool already = false;
+        for (s32 i = 0; i < sZ.npcHits; i++) {
+            already = already || (sZ.npcHit[i] == a);
+        }
+        f32 dx = a->world.pos.x - at.x, dz = a->world.pos.z - at.z;
+        if (already || (sqrtf(dx * dx + dz * dz) > radius + 20.0f) || (fabsf(a->world.pos.y - p->actor.world.pos.y) > 90.0f)) {
+            continue;
+        }
+        sZ.npcHit[sZ.npcHits++] = a;
+        Connect(play, p, a, m);
+        s16 away = Actor_WorldYawTowardActor(&p->actor, a);
+        f32 push = m.push * GdfTune("zwei.npc_push", 1.0f);
+        Vec3f vel = { Math_SinS(away) * push, 0.0f, Math_CosS(away) * push };
+        if (sZ.move == ZM_EXECUTE) {
+            vel.y = push * 0.9f;
+            LaunchNpc(play, a, vel, true);
+        } else if ((sZ.move == ZM_UPPERCUT) || (sZ.move == ZM_FLYKNEE) || (sZ.move == ZM_SPIN)) {
+            vel.y = (sZ.move == ZM_UPPERCUT) ? push * 1.1f : push * 0.5f;
+            LaunchNpc(play, a, vel, false);
+        } else {
+            KnockNpc(a, vel);
+        }
+    }
+}
+
 void RunMove(PlayState* play, Player* p) {
     const MoveDef& m = sMoves[sZ.move];
-    s16 t = sZ.t++;
-    s16 hit = (s16)MoveTune(sZ.move, "hit", m.hit);
-    s16 len = (s16)MoveTune(sZ.move, "len", m.len);
 
     p->stateFlags3 |= PLAYER_STATE3_PAUSE_ACTION_FUNC;
     p->linearVelocity = 0.0f;
     p->actor.speedXZ = 0.0f;
     p->actor.velocity.y = 0.0f;
+
+    // a blow of his landed on a monster last frame: the hit's weight
+    if (sBlow.made && (sBlow.col.base.atFlags & AT_HIT) && (sBlow.col.base.at != nullptr)) {
+        Actor* hit = sBlow.col.base.at;
+        sBlow.col.base.atFlags &= ~AT_HIT;
+        Connect(play, p, hit, m);
+    }
+    // hit-stop: everything holds a moment
+    if (sZ.stop > 0) {
+        sZ.stop--;
+        return;
+    }
+
+    s16 t = sZ.t++;
+    s16 hit = (s16)MoveTune(sZ.move, "hit", m.hit);
+    s16 len = (s16)MoveTune(sZ.move, "len", m.len);
     LinkAnimation_Update(play, &p->skelAnime);
 
-    // the turn of a kick: the roundhouse a half turn into it and back, the back kick a whole turn
-    if (sZ.move == ZM_BACKKICK) {
+    // the turns: the spin a whole one, the back kick a whole one
+    if ((sZ.move == ZM_BACKKICK) || (sZ.move == ZM_SPIN)) {
         f32 u = MIN((f32)t / MAX(hit, (s16)1), 1.0f);
         Face(p, (s16)(sZ.startYaw + (s16)(u * 65535.0f)));
     }
-    // stepping in, up to the blow
+    // stepping in, up to the blow (to the foe, not through him)
     if (t < hit) {
-        StepForward(play, p, p->actor.shape.rot.y, MoveTune(sZ.move, "step", m.step));
+        f32 step = MoveTune(sZ.move, "step", m.step);
+        if ((sZ.foe != nullptr) && (sZ.foe->update != nullptr)) {
+            f32 d = Actor_WorldDistXZToActor(&p->actor, sZ.foe);
+            step = MIN(step, MAX(d - GdfTune("zwei.contact", 38.0f), 0.0f));
+        }
+        StepForward(play, p, p->actor.shape.rot.y, step);
     }
-    // the flying knee: his own arc
-    if (sZ.move == ZM_KNEE) {
-        sZ.vy -= GdfTune("zwei.knee_gravity", 1.0f);
+    // in the air: his own arc (the knees, the uppercut's hop, the execution's leap and fall)
+    if (sZ.pin) {
+        f32 g = (sZ.move == ZM_EXECUTE) ? ((t < hit - 6) ? 0.9f : 4.0f) : GdfTune("zwei.knee_gravity", 1.0f);
+        if ((sZ.move == ZM_EXECUTE) && (t == hit - 6)) {
+            sZ.vy = MIN(sZ.vy, -4.0f);
+            Anim(play, p, gPlayerAnim_link_fighter_jump_kiru_finsh, 1.0f);
+        }
+        sZ.vy -= g;
         sZ.y += sZ.vy;
         f32 floorY = FloorUnder(play, p->actor.world.pos, 40.0f);
         if ((sZ.vy < 0.0f) && (floorY > (BGCHECK_Y_MIN + 1.0f)) && (sZ.y <= floorY)) {
             sZ.y = floorY;
-            p->actor.world.pos.y = floorY;
-            EndMove(play, p);
-            return;
+            sZ.pin = false;
+            if ((sZ.move == ZM_KNEE) || (sZ.move == ZM_FLYKNEE)) {
+                p->actor.world.pos.y = floorY;
+                if (t >= hit) {
+                    EndMove(play, p);
+                    return;
+                }
+            }
         }
         p->actor.world.pos.y = sZ.y;
     }
     if (t == hit - 1) {
         Sound(p, m.swish);
     }
-    // the blow: out for a couple of frames, where his fist (or foot, or knee) lands
+
+    // the blow: out for a couple of frames, where his fist (foot, knee, heel) lands; or all round him
     s16 active = (s16)Tune("zwei.active_frames", 2.0f, 1, 10);
     if ((t >= hit) && (t < hit + active)) {
-        Vec3f at = AheadOf(p, 0.0f, MoveTune(sZ.move, "reach", m.reach));
+        f32 reach = MoveTune(sZ.move, "reach", m.reach);
+        Vec3f at = m.aoe ? p->actor.world.pos : AheadOf(p, 0.0f, reach);
+        f32 radius = m.aoe ? MoveTune(sZ.move, "radius", (sZ.move == ZM_EXECUTE) ? 110.0f : 80.0f)
+                           : GdfTune("zwei.blow_radius", 35.0f);
         f32 h = MoveTune(sZ.move, "height", m.height);
-        StrikeAt(play, p, sBlow, at, GdfTune("zwei.blow_radius", 35.0f), 30.0f - MIN(h, 30.0f), h + 40.0f, m.dmg,
+        StrikeAt(play, p, sBlow, at, radius, 30.0f - MIN(h, 30.0f), h + 50.0f, m.dmg,
                  (u8)CLAMP((s32)MoveTune(sZ.move, "damage", m.damage), 0, 255));
-        if ((t == hit) && (sZ.move == ZM_SWEEP)) {
-            // (dust where his leg sweeps)
-            for (s32 i = 0; i < 6; i++) {
-                Color_RGBA8 prim = { 170, 150, 120, 255 };
-                Color_RGBA8 env = { 110, 95, 70, 255 };
-                Vec3f d = AheadOf(p, 2.0f, 30.0f + Rand_ZeroFloat(30.0f), (s16)Rand_CenteredFloat(0x4000));
-                Vec3f v = { Rand_CenteredFloat(1.5f), 0.6f, Rand_CenteredFloat(1.5f) };
-                Vec3f a = { 0.0f, 0.05f, 0.0f };
-                EffectSsDust_Spawn(play, 0, &d, &v, &a, &prim, &env, 40, 10, 14, 0);
+        HitNpcs(play, p, at, radius, m);
+
+        if (t == hit) {
+            if (sZ.move == ZM_SWEEP) {
+                for (s32 i = 0; i < 6; i++) {
+                    Color_RGBA8 prim = { 170, 150, 120, 255 };
+                    Color_RGBA8 env = { 110, 95, 70, 255 };
+                    Vec3f d = AheadOf(p, 2.0f, 30.0f + Rand_ZeroFloat(30.0f), (s16)Rand_CenteredFloat(0x4000));
+                    Vec3f v = { Rand_CenteredFloat(1.5f), 0.6f, Rand_CenteredFloat(1.5f) };
+                    Vec3f a = { 0.0f, 0.05f, 0.0f };
+                    EffectSsDust_Spawn(play, 0, &d, &v, &a, &prim, &env, 40, 10, 14, 0);
+                }
+            }
+            if (sZ.move == ZM_EXECUTE) {
+                // down on them: the ground bursts, the world slows, the screen goes red
+                Vec3f ground = p->actor.world.pos;
+                Actor_SpawnFloorDustRing(play, &p->actor, &ground, 60.0f, 14, 6.0f, 400, 20, true);
+                Color_RGBA8 prim = { 255, 255, 255, 255 };
+                Color_RGBA8 env = { 200, 20, 20, 255 };
+                Vec3f zero = { 0.0f, 0.0f, 0.0f };
+                EffectSsBlast_Spawn(play, &ground, &zero, &zero, &prim, &env, 300, 300, 35, 10);
+                Audio_PlayActorSound2(&p->actor, NA_SE_IT_BOMB_EXPLOSION);
+                Actor_RequestQuakeAndRumble(&p->actor, play, 10, 16);
+                sZ.slowT = (s16)Tune("zwei.execute_slow", 40.0f, 0, 600);
+                sZ.redT = (s16)Tune("zwei.execute_red", 14.0f, 0, 600);
             }
         }
     }
+    // the pistol-whip's follow-up: both barrels, point blank, one after the other
+    if ((sZ.move == ZM_WHIP) && ((t == hit + 5) || (t == hit + 9))) {
+        Fire(play, p);
+        if (sZ.foe != nullptr) {
+            Vec3f at = sZ.foe->focus.pos;
+            Vec3f dir = { Math_SinS(p->actor.shape.rot.y), 0.0f, Math_CosS(p->actor.shape.rot.y) };
+            Blood(play, at, dir, 14, 7.0f);
+        }
+    }
+    // the next blow, if B was pressed for it
+    if ((t >= MAX(hit + 1, (s16)(len - (s16)Tune("zwei.chain_early", 4.0f, 0, 60)))) && sZ.queued &&
+        (sZ.move >= ZM_JAB) && (sZ.move < ZM_EXECUTE) && !sZ.pin) {
+        u8 next = (u8)(sZ.move + 1);
+        StartMove(play, p, next);
+        return;
+    }
     if (t >= len) {
+        if (sZ.move == ZM_EXECUTE) {
+            // the cool-down: a long drag on the cigarette
+            sZ.puffT = 1;
+        }
         EndMove(play, p);
     }
 }
@@ -570,16 +952,7 @@ void ReadMoves(PlayState* play, Player* p, Input* input) {
         HandsFree(p);
     }
 
-    if (sZ.comboWindow > 0) {
-        sZ.comboWindow--;
-    } else {
-        sZ.combo = 0;
-    }
-
     // the pistols: R, left and right in turn; held, a burst
-    if (sZ.gunsOutT > 0) {
-        sZ.gunsOutT--;
-    }
     if (sZ.fireCd > 0) {
         sZ.fireCd--;
     }
@@ -614,15 +987,9 @@ void ReadMoves(PlayState* play, Player* p, Input* input) {
                (ABS((s16)(stickYaw - Actor_WorldYawTowardActor(&p->actor, focus))) > 0x6000)) {
         move = ZM_BACKKICK;
     } else {
-        static const u8 kCombo[] = { ZM_JAB, ZM_CROSS, ZM_HOOK, ZM_ROUNDHOUSE };
-        move = kCombo[sZ.combo % 4];
-        sZ.combo = (u8)((sZ.combo + 1) % 4);
-        sZ.comboWindow = (s16)Tune("zwei.combo_window", 22.0f, 1, 600);
+        move = ZM_JAB; // (the chain's first: each B pressed during a blow carries it on, to the execution)
     }
     if (move != ZM_NONE) {
-        if (move != ZM_JAB && move != ZM_CROSS && move != ZM_HOOK && move != ZM_ROUNDHOUSE) {
-            sZ.combo = 0;
-        }
         StartMove(play, p, move);
     }
 }
@@ -651,6 +1018,16 @@ void Smoke(PlayState* play, Player* p) {
     if ((play->gameplayFrames % (u32)Tune("zwei.ember_every", 12.0f, 1, 600)) == 0) {
         Spark(play, &tip, 255, 80, 20, (s16)Tune("zwei.ember_scale", 250.0f, 0, 10000), 6);
     }
+    if ((sZ.puffT > 0) && (++sZ.puffT < (s16)Tune("zwei.puff_frames", 24.0f, 1, 600))) {
+        // after the execution: a long drag, a cloud of it
+        static Color_RGBA8 pp = { 200, 200, 205, 255 };
+        static Color_RGBA8 pe = { 130, 130, 138, 255 };
+        Vec3f v = { Rand_CenteredFloat(0.8f), 0.9f, Rand_CenteredFloat(0.8f) };
+        Vec3f a = { 0.0f, 0.03f, 0.0f };
+        EffectSsDust_Spawn(play, 0, &tip, &v, &a, &pp, &pe, 30, 10, 30, 0);
+        return;
+    }
+    sZ.puffT = 0;
     if (++sZ.smokeT < (s16)Tune("zwei.smoke_every", 5.0f, 1, 600)) {
         return;
     }
@@ -666,6 +1043,15 @@ void Smoke(PlayState* play, Player* p) {
 }
 
 void ResetState() {
+    for (s32 i = 0; i < kLaunchSlots; i++) {
+        if (sLaunch[i].state != 0) {
+            GdfRagdoll_CancelSlot(i + 1);
+        }
+        sLaunch[i] = Launch();
+    }
+    for (Push& q : sPush) {
+        q = Push();
+    }
     for (Bullet& b : sBullets) {
         b.on = false;
         b.armed = false;
@@ -720,7 +1106,32 @@ void RegisterZwei() {
             }
         }
         UpdateBullets(play, p);
+        UpdateNpcs(play);
         Smoke(play, p);
+        // the execution: everything but him all but stopped a while
+        if (sZ.slowT > 0) {
+            sZ.slowT--;
+            if ((play->gameplayFrames % (u32)Tune("zwei.slow_every", 3.0f, 1, 30)) != 0) {
+                for (s32 cat : { ACTORCAT_ENEMY, ACTORCAT_BOSS, ACTORCAT_NPC }) {
+                    for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
+                        if ((a->update != nullptr) && !Launched(a)) {
+                            a->freezeTimer = MAX(a->freezeTimer, 2);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    // ... and the screen red
+    GameInteractor::Instance->RegisterGameHook<GameInteractor::OnPlayDrawEnd>([]() {
+        PlayState* play = gPlayState;
+        if (!Zwei_Active() || (play == nullptr) || (sZ.redT <= 0)) {
+            return;
+        }
+        sZ.redT--;
+        f32 k = MIN((f32)sZ.redT / 8.0f, 1.0f);
+        Environment_FillScreen(play->state.gfxCtx, 200, 0, 0, (u8)(GdfTune("zwei.red_flash", 110.0f) * k),
+                               FILL_SCREEN_XLU);
     });
 }
 
@@ -744,6 +1155,9 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
     if (sZ.moveCd > 0) {
         sZ.moveCd--;
     }
+    if (sZ.gunsOutT > 0) {
+        sZ.gunsOutT--;
+    }
     bool hurt = (player->stateFlags1 & (PLAYER_STATE1_DAMAGED | PLAYER_STATE1_DEAD | PLAYER_STATE1_IN_CUTSCENE |
                                         PLAYER_STATE1_TALKING | PLAYER_STATE1_LOADING)) ||
                 (player->stateFlags2 & (PLAYER_STATE2_GRABBED_BY_ENEMY | PLAYER_STATE2_FROZEN)) ||
@@ -759,7 +1173,10 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
         return;
     }
     if (sZ.move != ZM_NONE) {
-        // a blow under way: B again queues nothing, but R still fires mid-move (it's his other hand)
+        // a blow under way: B again carries the chain on to the next
+        if (CHECK_BTN_ALL(input->press.button, BTN_B)) {
+            sZ.queued = true;
+        }
         RunMove(play, player);
         input->cur.button = input->press.button = input->rel.button = 0;
         input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
