@@ -28,6 +28,7 @@
 #include "soh/Enhancements/ExtraModes/PlayAsGanondorf.h"
 #include "soh/Enhancements/ExtraModes/GanondorfInvasion.h"
 #include "soh/Enhancements/ExtraModes/GanondorfLegendLink.h"
+#include "soh/Enhancements/ExtraModes/ZweiMode.h"
 #include "soh/Enhancements/Items/BeamosBlaster.h"
 #include "soh/Enhancements/randomizer/randomizer_entrance.h"
 #include "soh/Enhancements/randomizer/randomizer_grotto.h"
@@ -12376,6 +12377,8 @@ void Player_Update(Actor* thisx, PlayState* play) {
             GdfInvasion_FilterLinkInput(play, &input);
             // SoH: Play as Ganondorf, Legendary Link Mode (a file named Link: the Legendary Hero's arts on top of Link's)
             GdfLegend_FilterInput(play, this, &input);
+            // oot-z: Zwei mode (his kickboxing and pistols in place of the sword and shield)
+            Zwei_FilterInput(play, this, &input);
         }
 
         if (CVarGetFloat(CVAR_CHEAT("SpeedModifier.Value"), 1.0f) != 1.0f &&
