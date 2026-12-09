@@ -16,6 +16,7 @@ extern void func_8083DDC8(Player* player, PlayState* play);
 }
 
 #include "soh/Enhancements/ExtraModes/PlayAsGanondorf.h"
+#include "soh/Enhancements/ExtraModes/ZweiMode.h"
 
 #define CVAR_SPEED_MODIFIER_VALUE_NAME CVAR_CHEAT("SpeedModifier.Value")
 #define CVAR_SPEED_MODIFIER_JUMP_TOGGLE CVAR_CHEAT("SpeedModifier.DoesntChangeJump")
@@ -50,7 +51,7 @@ static f32 GetSpeedModifierJumpFactor() {
 
 // SoH: Play as Ganondorf, he moves faster than Link's legs would carry him
 static f32 GetGanondorfFactor(Player* player) {
-    return PlayAsGanondorf_GetRunSpeedFactor(gPlayState, player);
+    return PlayAsGanondorf_GetRunSpeedFactor(gPlayState, player) * Zwei_RunSpeedFactor(player); // (oot-z: Zwei's run)
 }
 
 static bool ShouldAmplifyJump(Player* player) {
@@ -65,7 +66,8 @@ static void RegisterSpeedModifiers() {
         Ship_GetBunnyHoodMode() == BUNNY_HOOD_FAST || (CVarGetFloat(CVAR_SPEED_MODIFIER_VALUE_NAME, 1.0f) != 1.0f &&
                                                        CVarGetInteger(CVAR_SPEED_MODIFIER_JUMP_TOGGLE, 0) == 1);
 
-    bool ganondorfActive = CVarGetInteger(CVAR_ENHANCEMENT("PlayAsGanondorf.Enabled"), 1) != 0;
+    bool ganondorfActive = (CVarGetInteger(CVAR_ENHANCEMENT("PlayAsGanondorf.Enabled"), 1) != 0) ||
+                           (CVarGetInteger(CVAR_ENHANCEMENT("Zwei.Enabled"), 1) != 0); // (oot-z: Zwei's run too)
 
     static f32 lastRunSpeed = 0.0f;
 
@@ -120,4 +122,5 @@ static void RegisterSpeedModifiers() {
 
 static RegisterShipInitFunc initFunc(RegisterSpeedModifiers, { "IS_RANDO", CVAR_SPEED_MODIFIER_VALUE_NAME,
                                                                CVAR_BUNNY_HOOD_NAME, CVAR_SPEED_MODIFIER_JUMP_TOGGLE,
-                                                               CVAR_ENHANCEMENT("PlayAsGanondorf.Enabled") });
+                                                               CVAR_ENHANCEMENT("PlayAsGanondorf.Enabled"),
+                                                               CVAR_ENHANCEMENT("Zwei.Enabled") });

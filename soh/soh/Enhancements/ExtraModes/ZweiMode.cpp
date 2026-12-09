@@ -8,6 +8,8 @@
 // swings for now (empty-handed), until Zwei's own are retargeted. Every number is tunable (zwei.*).
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
+#include "soh/frame_interpolation.h"
+#include <cstring>
 #include "soh/cvar_prefixes.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/Context.h>
@@ -27,6 +29,7 @@ extern "C" {
 #include "ZweiMode.h"
 extern PlayState* gPlayState;
 void Player_PlayVoiceSfx(Player* player, u16 sfxId);
+void Zwei_DrawWords(PlayState* play, const char* rank, s32 step, s32 rankT, const char* quip);
 }
 
 #define CVAR_ZWEI(v) CVAR_ENHANCEMENT("Zwei." v)
@@ -89,6 +92,38 @@ struct ZweiState {
     s16 redT = 0;         // ... and the screen red
     s16 puffT = 0;        // ... and a long drag on the cigarette after
     s16 moveCd = 0;
+    // the pistols' magazines (both, together) and the reload
+    s16 ammo = -1;        // (-1: full, not counted yet)
+    s16 reloadT = 0;
+    s16 casingT = 0;      // a casing hitting the ground a moment after the shot
+    // his voice, the screen's words
+    s16 lastHealth = -1;
+    s16 rankT = 0;        // the chain's rank on screen ("BRUTAL!")
+    u8 rankStep = 0;
+    // the battles: a room's foes all down, a quip
+    bool inBattle = false;
+    s16 battleT = 0;      // (frames since he last fought)
+    s16 clearT = 0;       // counting down to the quip
+    s16 quipT = 0;        // the quip on screen
+    s8 quip = -1;
+    u16 quipsUsed = 0;
+    s16 quipCd = 0;
+    // moving: his own jumps, wall kicks, dashes
+    bool air = false;
+    f32 airVx = 0.0f;
+    f32 airVz = 0.0f;
+    bool jumpHeld = false;
+    bool wallSlide = false;
+    bool wallTouch = false;
+    s16 wallYaw = 0;
+    bool flip = false;
+    bool dashJump = false;
+    s16 airT = 0;
+    s16 airJumps = 0;
+    s16 landT = 1000;
+    u8 jumpChain = 0;
+    s16 dashT = 0;
+    s16 dashYaw = 0;
     // pistols
     u8 hand = 0;          // 0 left, 1 right: the next to fire
     s16 fireCd = 0;
@@ -113,6 +148,36 @@ void Sound(Player* p, u16 sfx) {
 
 void SoundAt(PlayState* play, Vec3f* at, u16 sfx) {
     SoundSource_PlaySfxAtFixedWorldPos(play, at, 20, sfx);
+}
+
+// One of his own sounds (zwei_sounds/), or the game's own if there's no file for it
+void Sfx(Player* p, const char* name, f32 vol, u16 fallback) {
+    if (!ZweiAudio_Play(name, vol * GdfTune("zwei.sfx_volume", 1.0f)) && (fallback != 0)) {
+        Audio_PlayActorSound2(&p->actor, fallback);
+    }
+}
+
+// His voice: zwei_sounds/voice_<kind>_N.wav if there are any (a gravelly man's, the author's own recordings or
+// generated); if not, Link's own voice, pitched down and rougher. Kinds: attack, heavy, jump, hurt, land, taunt
+enum Say : u8 { SAY_ATTACK, SAY_HEAVY, SAY_JUMP, SAY_HURT, SAY_LAND, SAY_TAUNT };
+void Voice(Player* p, u8 kind) {
+    static const char* kNames[] = { "voice_attack", "voice_heavy", "voice_jump", "voice_hurt", "voice_land",
+                                    "voice_taunt" };
+    static const u16 kLink[] = { NA_SE_VO_LI_SWORD_N, NA_SE_VO_LI_SWORD_L, NA_SE_VO_LI_AUTO_JUMP,
+                                 NA_SE_VO_LI_DAMAGE_S, NA_SE_VO_LI_LASH, NA_SE_VO_LI_SWORD_L };
+    if (GdfTune("zwei.voice", 1.0f) == 0.0f) {
+        return;
+    }
+    if (ZweiAudio_PlayEx(kNames[kind], GdfTune("zwei.voice_volume", 1.0f), 1.0f, 1)) {
+        return;
+    }
+    // (Link's, as deep and rough as it'll go)
+    static f32 sFreq = 0.8f;
+    static f32 sVol = 1.0f;
+    static s8 sReverb = 0;
+    sFreq = GdfTune("zwei.voice_pitch", 0.80f);
+    sReverb = (s8)Tune("zwei.voice_reverb", 20.0f, 0, 127);
+    Audio_PlaySfxGeneral(kLink[kind], &p->actor.projectedPos, 4, &sFreq, &sVol, &sReverb);
 }
 
 Vec3f AheadOf(Player* p, f32 up, f32 ahead, s16 turn = 0) {
@@ -253,6 +318,10 @@ void Spark(PlayState* play, Vec3f* at, u8 r, u8 g, u8 b, s16 scale, s16 life, Ve
 
 // The muzzle: a little ahead of the hand that fires (where it was drawn last), at his chest's height if unknown
 Vec3f Muzzle(Player* p, u8 hand) {
+    Vec3f drawn;
+    if (Zwei_GetMuzzle(hand, &drawn)) {
+        return drawn; // (the pistol's own muzzle, as drawn)
+    }
     Vec3f h = p->bodyPartsPos[hand == 0 ? PLAYER_BODYPART_L_HAND : PLAYER_BODYPART_R_HAND];
     Vec3f chest = AheadOf(p, GdfTune("zwei.gun_height", 45.0f), 0.0f, 0);
     if ((Math_Vec3f_DistXYZ(&h, &chest) > 120.0f) || (h.y == 0.0f)) {
@@ -317,12 +386,37 @@ void Fire(PlayState* play, Player* p) {
         Vec3f g = { 0.0f, -0.6f, 0.0f };
         Spark(play, &from, 200, 160, 40, 500, 14, v, g);
     }
-    Sound(p, (u16)Tune("zwei.gun_sfx", (f32)NA_SE_IT_SLING_SHOT, 0, 0xFFFF));
-    if (Tune("zwei.gun_sfx2", (f32)NA_SE_IT_SHIELD_REFLECT_SW, 0, 0xFFFF) != 0) {
-        // (a second layer, for the crack of it)
-        Sound(p, (u16)Tune("zwei.gun_sfx2", (f32)NA_SE_IT_SHIELD_REFLECT_SW, 0, 0xFFFF));
+    // the shot: his own (meaty), or the game's stand-ins if the file's missing
+    if (!ZweiAudio_Play("gunshot", GdfTune("zwei.gun_volume", 1.0f) * GdfTune("zwei.sfx_volume", 1.0f))) {
+        Sound(p, (u16)Tune("zwei.gun_sfx", (f32)NA_SE_IT_SLING_SHOT, 0, 0xFFFF));
+        if (Tune("zwei.gun_sfx2", (f32)NA_SE_IT_SHIELD_REFLECT_SW, 0, 0xFFFF) != 0) {
+            Sound(p, (u16)Tune("zwei.gun_sfx2", (f32)NA_SE_IT_SHIELD_REFLECT_SW, 0, 0xFFFF));
+        }
+    }
+    sZ.casingT = (s16)Tune("zwei.casing_delay", 9.0f, 0, 120);
+    // a kick back from it (a step, if he's standing: the chaos of it)
+    if (Grounded(p) && (sZ.move == ZM_NONE)) {
+        StepForward(play, p, (s16)(p->actor.shape.rot.y + 0x8000), GdfTune("zwei.recoil_step", 1.5f));
+    }
+    Actor_RequestQuakeAndRumble(&p->actor, play, (s16)Tune("zwei.gun_shake", 1.0f, 0, 20), 3);
+    // the magazine: empty, a reload
+    s16 mag = (s16)Tune("zwei.magazine", 16.0f, 1, 999);
+    if (sZ.ammo < 0) {
+        sZ.ammo = mag;
+    }
+    if (--sZ.ammo <= 0) {
+        sZ.ammo = mag;
+        sZ.reloadT = (s16)Tune("zwei.reload_frames", 26.0f, 0, 600);
+        Sfx(p, "reload", 1.0f, NA_SE_IT_SHIELD_REFLECT_SW);
     }
 }
+
+Vec3f Norm3(Vec3f v) {
+    f32 l = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    return (l > 0.001f) ? Vec3f{ v.x / l, v.y / l, v.z / l } : Vec3f{ 0.0f, 0.0f, 1.0f };
+}
+
+void Blood(PlayState* play, Vec3f at, Vec3f dir, s32 drops, f32 force);
 
 void Impact(PlayState* play, Vec3f* at, bool wall) {
     EffectSsHitMark_SpawnFixedScale(play, wall ? 3 : 0, at); // (3 the metal spark, 0 the white flash)
@@ -342,6 +436,12 @@ void UpdateBullets(PlayState* play, Player* p) {
         }
         // it struck something last frame: gone
         if (b.armed && (b.col.base.atFlags & AT_HIT)) {
+            sZ.battleT = 0;
+            sZ.inBattle = true;
+            if (b.col.base.at != nullptr) {
+                Vec3f dir = Norm3(b.vel);
+                Blood(play, b.pos, dir, (s32)GdfTune("zwei.bullet_blood", 10.0f), 5.0f);
+            }
             Impact(play, &b.pos, false);
             b.on = false;
             continue;
@@ -715,8 +815,9 @@ void StartMove(PlayState* play, Player* p, u8 move) {
     p->stateFlags3 |= PLAYER_STATE3_PAUSE_ACTION_FUNC;
     HandsFree(p);
     Anim(play, p, m.anim, MoveTune(move, "anim_speed", 1.0f));
-    if (m.voice != 0) {
-        Player_PlayVoiceSfx(p, m.voice);
+    // his grunt: a light one on most blows, a heavy one on the big ones (not every blow: he's not a talker)
+    if ((m.voice != 0) || (Rand_ZeroOne() < GdfTune("zwei.grunt_chance", 0.35f))) {
+        Voice(p, (m.stop >= 4) ? SAY_HEAVY : SAY_ATTACK);
     }
     sZ.y = p->actor.world.pos.y;
     if ((move == ZM_KNEE) || (move == ZM_FLYKNEE)) {
@@ -759,10 +860,21 @@ void Connect(PlayState* play, Player* p, Actor* a, const MoveDef& m) {
         BloodPool(play, a->world.pos, m.blood / 5, 25.0f);
     }
     EffectSsHitMark_SpawnFixedScale(play, 0, &at);
-    Audio_PlayActorSound2(&p->actor, NA_SE_PL_BODY_HIT);
     if (m.stop >= 4) {
-        Audio_PlayActorSound2(&p->actor, NA_SE_IT_HAMMER_HIT);
+        Sfx(p, "heavy", 1.0f, NA_SE_IT_HAMMER_HIT);
+    } else {
+        Sfx(p, "punch", 1.0f, NA_SE_PL_BODY_HIT);
     }
+    if (m.blood >= 16) {
+        Sfx(p, "gore", 0.8f, 0);
+    }
+    // the chain's rank, on screen
+    if ((sZ.move >= ZM_JAB) && (sZ.move <= ZM_EXECUTE)) {
+        sZ.rankStep = sZ.move;
+        sZ.rankT = (s16)Tune("zwei.rank_frames", 70.0f, 0, 600);
+    }
+    sZ.battleT = 0;
+    sZ.inBattle = true;
     sZ.stop = MAX(sZ.stop, (s16)(m.stop * GdfTune("zwei.hitstop", 1.0f)));
     a->freezeTimer = MAX(a->freezeTimer, sZ.stop);
     Actor_RequestQuakeAndRumble(&p->actor, play, m.shake, 4 + m.shake);
@@ -862,7 +974,7 @@ void RunMove(PlayState* play, Player* p) {
         p->actor.world.pos.y = sZ.y;
     }
     if (t == hit - 1) {
-        Sound(p, m.swish);
+        Sfx(p, "whoosh", 0.7f, m.swish);
     }
 
     // the blow: out for a couple of frames, where his fist (foot, knee, heel) lands; or all round him
@@ -896,7 +1008,7 @@ void RunMove(PlayState* play, Player* p) {
                 Color_RGBA8 env = { 200, 20, 20, 255 };
                 Vec3f zero = { 0.0f, 0.0f, 0.0f };
                 EffectSsBlast_Spawn(play, &ground, &zero, &zero, &prim, &env, 300, 300, 35, 10);
-                Audio_PlayActorSound2(&p->actor, NA_SE_IT_BOMB_EXPLOSION);
+                Sfx(p, "slam", 1.0f, NA_SE_IT_BOMB_EXPLOSION);
                 Actor_RequestQuakeAndRumble(&p->actor, play, 10, 16);
                 sZ.slowT = (s16)Tune("zwei.execute_slow", 40.0f, 0, 600);
                 sZ.redT = (s16)Tune("zwei.execute_red", 14.0f, 0, 600);
@@ -956,7 +1068,10 @@ void ReadMoves(PlayState* play, Player* p, Input* input) {
     if (sZ.fireCd > 0) {
         sZ.fireCd--;
     }
-    if (rHeld && free) {
+    if (sZ.reloadT > 0) {
+        sZ.reloadT--;
+    }
+    if (rHeld && free && (sZ.reloadT == 0)) {
         bool burst = sZ.rHeld >= (s16)Tune("zwei.burst_hold", 10.0f, 1, 600);
         if ((rPress || (burst && (sZ.fireCd == 0))) && (sZ.fireCd == 0 || rPress)) {
             Fire(play, p);
@@ -991,6 +1106,403 @@ void ReadMoves(PlayState* play, Player* p, Input* input) {
     }
     if (move != ZM_NONE) {
         StartMove(play, p, move);
+    }
+}
+
+// ---- Moving: Mario 64's flow, Mega Man X's dash and wall kicks, a gun's kick in the air ----
+//
+// A (where A would roll or attack: Link's roll is his dash now)  a jump; held, higher. Land and jump again at once:
+//                                                                 a double jump, then a triple (higher, spinning)
+// A in the air      a flip, a second jump (once a jump)
+// in the air against a wall: he slides down it; A kicks off it, up and away (Mega Man X)
+// L (tapped)        a dash along the ground; A in it, a dash jump that carries the speed (B in it: the sweep)
+// R in the air      the shots hold his fall a moment (a gun's kick)
+// His own physics while he's up (Link's action held): every number tunable (zwei.jump*, zwei.air*, zwei.dash*...)
+
+// The stick: a way in the world, and how far (0..1)
+bool StickWorld(PlayState* play, Input* input, s16* yaw, f32* amount) {
+    f32 mag;
+    *yaw = StickYaw(play, input, &mag);
+    *amount = MIN(mag / 60.0f, 1.0f);
+    return *amount > 0.15f;
+}
+
+// Along the ground or through the air: stopped by walls (a slide along them, not through)
+bool MoveXZ(PlayState* play, Player* p, f32 vx, f32 vz, f32 atY) {
+    CollisionPoly* poly;
+    s32 bgId;
+    Vec3f hit;
+    Vec3f a = { p->actor.world.pos.x, atY + 25.0f, p->actor.world.pos.z };
+    f32 len = sqrtf(vx * vx + vz * vz);
+    if (len < 0.01f) {
+        return true;
+    }
+    f32 reach = len + 18.0f;
+    Vec3f b = { a.x + vx / len * reach, a.y, a.z + vz / len * reach };
+    if (BgCheck_EntityLineTest1(&play->colCtx, &a, &b, &hit, &poly, true, false, false, true, &bgId)) {
+        // (the wall's way: what of the move runs along it is kept)
+        f32 nx = COLPOLY_GET_NORMAL(poly->normal.x), nz = COLPOLY_GET_NORMAL(poly->normal.z);
+        f32 into = vx * nx + vz * nz;
+        if (into < 0.0f) {
+            vx -= nx * into;
+            vz -= nz * into;
+        }
+        sZ.wallYaw = Math_Atan2S(nz, nx);
+        sZ.wallTouch = true;
+        b = { a.x + vx, a.y, a.z + vz };
+        if (BgCheck_EntityLineTest1(&play->colCtx, &a, &b, &hit, &poly, true, false, false, true, &bgId)) {
+            return false;
+        }
+    }
+    p->actor.world.pos.x += vx;
+    p->actor.world.pos.z += vz;
+    return true;
+}
+
+void DustPuff(PlayState* play, Player* p, s32 n, f32 spread) {
+    Actor_SpawnFloorDustRing(play, &p->actor, &p->actor.world.pos, spread, n, 4.0f, 250, 12, false);
+}
+
+void StartJump(PlayState* play, Player* p, f32 vy, f32 speed, s16 yaw, const char* anim, bool flip) {
+    sZ.air = true;
+    sZ.dashT = 0;
+    sZ.y = p->actor.world.pos.y;
+    sZ.vy = vy;
+    sZ.airVx = Math_SinS(yaw) * speed;
+    sZ.airVz = Math_CosS(yaw) * speed;
+    sZ.jumpHeld = true;
+    sZ.wallSlide = false;
+    sZ.airT = 0;
+    sZ.flip = flip;
+    if (speed > 1.0f) {
+        Face(p, yaw);
+    }
+    p->stateFlags3 |= PLAYER_STATE3_PAUSE_ACTION_FUNC;
+    p->linearVelocity = 0.0f;
+    p->actor.speedXZ = 0.0f;
+    p->stateFlags1 &= ~(PLAYER_STATE1_SHIELDING);
+    HandsFree(p);
+    Anim(play, p, anim, GdfTune("zwei.jump_anim_speed", 1.2f), -2.0f);
+    Voice(p, SAY_JUMP);
+    Sfx(p, "whoosh", 0.5f, 0);
+}
+
+void Land(PlayState* play, Player* p, f32 floorY) {
+    bool hard = sZ.vy < -GdfTune("zwei.hard_land", 16.0f);
+    sZ.air = false;
+    sZ.wallSlide = false;
+    p->actor.world.pos.y = floorY;
+    p->actor.velocity.y = 0.0f;
+    p->fallStartHeight = (s16)floorY;
+    p->fallDistance = 0;
+    p->stateFlags3 &= ~PLAYER_STATE3_PAUSE_ACTION_FUNC;
+    // (his speed carried into the run)
+    p->linearVelocity = sqrtf(sZ.airVx * sZ.airVx + sZ.airVz * sZ.airVz);
+    p->actor.speedXZ = p->linearVelocity;
+    sZ.landT = 0;
+    DustPuff(play, p, hard ? 12 : 6, hard ? 40.0f : 20.0f);
+    Sfx(p, "run", hard ? 1.0f : 0.8f, NA_SE_PL_LAND);
+    if (hard) {
+        Actor_RequestQuakeAndRumble(&p->actor, play, 3, 5);
+        Voice(p, SAY_LAND);
+    }
+    play->func_11D54(p, play);
+}
+
+// Up in the air, each frame (his input: the stick steers, A a second jump or a wall kick)
+void AirUpdate(PlayState* play, Player* p, Input* input) {
+    p->stateFlags3 |= PLAYER_STATE3_PAUSE_ACTION_FUNC;
+    p->linearVelocity = 0.0f;
+    p->actor.speedXZ = 0.0f;
+    p->actor.velocity.y = 0.0f;
+    LinkAnimation_Update(play, &p->skelAnime);
+    sZ.airT++;
+
+    bool aPress = CHECK_BTN_ALL(input->press.button, BTN_A);
+    bool aHeld = CHECK_BTN_ALL(input->cur.button, BTN_A);
+    s16 yaw;
+    f32 amt;
+    bool steer = StickWorld(play, input, &yaw, &amt);
+
+    // the stick steers (Mario's air control); he turns to where he's going
+    f32 top = GdfTune("zwei.air_speed", 10.0f) * (sZ.dashJump ? 1.5f : 1.0f);
+    f32 accel = GdfTune("zwei.air_accel", 0.9f);
+    f32 tx = steer ? Math_SinS(yaw) * top * amt : sZ.airVx;
+    f32 tz = steer ? Math_CosS(yaw) * top * amt : sZ.airVz;
+    Math_StepToF(&sZ.airVx, tx, accel);
+    Math_StepToF(&sZ.airVz, tz, accel);
+    if (!sZ.wallSlide && ((sZ.airVx * sZ.airVx + sZ.airVz * sZ.airVz) > 1.0f) && !sZ.flip) {
+        Math_SmoothStepToS(&p->actor.shape.rot.y, Math_Atan2S(sZ.airVz, sZ.airVx), 3, 0x1800, 0x100);
+        p->actor.world.rot.y = p->yaw = p->actor.shape.rot.y;
+    }
+    // the triple jump's spin
+    if (sZ.flip && (sZ.vy > -4.0f)) {
+        Face(p, (s16)(p->actor.shape.rot.y + (s16)GdfTune("zwei.flip_spin", 4000.0f)));
+    }
+
+    // gravity; let go of A on the way up, a shorter jump
+    if (!aHeld && sZ.jumpHeld && (sZ.vy > 0.0f)) {
+        sZ.vy *= GdfTune("zwei.jump_cut", 0.55f);
+    }
+    sZ.jumpHeld = sZ.jumpHeld && aHeld;
+    sZ.vy -= GdfTune("zwei.gravity", 1.5f);
+    sZ.vy = MAX(sZ.vy, -GdfTune("zwei.fall_max", 26.0f));
+
+    // a wall: slide down it, kick off it
+    sZ.wallTouch = false;
+    MoveXZ(play, p, sZ.airVx, sZ.airVz, sZ.y);
+    if (sZ.wallTouch && (sZ.vy < 0.0f) && Tune("zwei.wall_kick", 1.0f, 0, 1)) {
+        if (!sZ.wallSlide) {
+            sZ.wallSlide = true;
+            Anim(play, p, gPlayerAnim_link_normal_fall_wait, 1.0f, -3.0f);
+        }
+        sZ.vy = MAX(sZ.vy, -GdfTune("zwei.wall_slide", 3.0f));
+        Face(p, sZ.wallYaw); // (back to the wall)
+        if ((sZ.airT % 4) == 0) {
+            Vec3f at = AheadOf(p, 30.0f, -12.0f);
+            Color_RGBA8 prim = { 170, 150, 120, 255 };
+            Color_RGBA8 env = { 110, 95, 70, 255 };
+            Vec3f v = { 0.0f, 0.6f, 0.0f };
+            Vec3f a = { 0.0f, 0.02f, 0.0f };
+            EffectSsDust_Spawn(play, 0, &at, &v, &a, &prim, &env, 30, 8, 12, 0);
+        }
+    } else {
+        sZ.wallSlide = false;
+    }
+    if (aPress) {
+        if (sZ.wallSlide) {
+            f32 out = GdfTune("zwei.wall_kick_out", 9.0f);
+            StartJump(play, p, GdfTune("zwei.wall_kick_up", 15.0f), out, sZ.wallYaw, gPlayerAnim_link_normal_jump, false);
+            sZ.airJumps = 0;
+            Sfx(p, "step", 1.0f, 0);
+            return;
+        }
+        if (sZ.airJumps < (s16)Tune("zwei.air_jumps", 1.0f, 0, 10)) {
+            sZ.airJumps++;
+            f32 vx = sZ.airVx, vz = sZ.airVz;
+            StartJump(play, p, GdfTune("zwei.double_jump", 14.0f), 0.0f, p->actor.shape.rot.y,
+                      gPlayerAnim_link_fighter_backturn_jump, false);
+            sZ.airVx = vx;
+            sZ.airVz = vz;
+            DustPuff(play, p, 6, 15.0f);
+            return;
+        }
+    }
+
+    // up against a ceiling: down again
+    {
+        CollisionPoly* poly;
+        s32 bgId;
+        Vec3f hit;
+        Vec3f a = { p->actor.world.pos.x, sZ.y + 40.0f, p->actor.world.pos.z };
+        Vec3f b = { a.x, sZ.y + 60.0f + MAX(sZ.vy, 0.0f), a.z };
+        if ((sZ.vy > 0.0f) &&
+            BgCheck_EntityLineTest1(&play->colCtx, &a, &b, &hit, &poly, false, true, false, true, &bgId)) {
+            sZ.vy = 0.0f;
+        }
+    }
+    sZ.y += sZ.vy;
+    // (on the way down: the fall's own pose once the jump's is done)
+    if ((sZ.vy < 0.0f) && !sZ.wallSlide && LinkAnimation_OnFrame(&p->skelAnime, p->skelAnime.endFrame)) {
+        Anim(play, p, gPlayerAnim_link_normal_fall_wait, 1.0f, -6.0f);
+        sZ.flip = false;
+    }
+
+    // down: landing, or into water (Link's own swimming takes over)
+    f32 floorY = FloorUnder(play, { p->actor.world.pos.x, sZ.y, p->actor.world.pos.z }, 30.0f);
+    if ((sZ.vy <= 0.0f) && (floorY > (BGCHECK_Y_MIN + 1.0f)) && (sZ.y <= floorY)) {
+        Land(play, p, floorY);
+        return;
+    }
+    if ((p->actor.yDistToWater > 0.0f) || (sZ.y < p->actor.world.pos.y - 500.0f)) {
+        sZ.air = false;
+        p->stateFlags3 &= ~PLAYER_STATE3_PAUSE_ACTION_FUNC;
+        return;
+    }
+    p->actor.world.pos.y = sZ.y;
+}
+
+// The dash: low and fast along the ground; off an edge, into the air with it
+void DashUpdate(PlayState* play, Player* p, Input* input) {
+    p->stateFlags3 |= PLAYER_STATE3_PAUSE_ACTION_FUNC;
+    p->linearVelocity = 0.0f;
+    p->actor.speedXZ = 0.0f;
+    LinkAnimation_Update(play, &p->skelAnime);
+    f32 speed = GdfTune("zwei.dash_speed", 18.0f);
+    Face(p, sZ.dashYaw);
+
+    if (CHECK_BTN_ALL(input->press.button, BTN_A)) {
+        // the dash jump: the speed carried
+        StartJump(play, p, GdfTune("zwei.dash_jump", 13.0f), speed * GdfTune("zwei.dash_jump_carry", 0.75f),
+                  sZ.dashYaw, gPlayerAnim_link_normal_run_jump, false);
+        sZ.dashJump = true;
+        return;
+    }
+    sZ.wallTouch = false;
+    MoveXZ(play, p, Math_SinS(sZ.dashYaw) * speed, Math_CosS(sZ.dashYaw) * speed, p->actor.world.pos.y);
+    f32 floorY = FloorUnder(play, p->actor.world.pos, 40.0f);
+    if ((floorY <= (BGCHECK_Y_MIN + 1.0f)) || (floorY < p->actor.world.pos.y - 20.0f)) {
+        // off the edge: the speed goes with him
+        StartJump(play, p, 2.0f, speed * 0.7f, sZ.dashYaw, gPlayerAnim_link_normal_fall_wait, false);
+        sZ.dashJump = true;
+        return;
+    }
+    p->actor.world.pos.y = floorY;
+    if ((sZ.dashT % 3) == 0) {
+        DustPuff(play, p, 3, 10.0f);
+        // (a trail of him: sparks where he was)
+        Vec3f at = AheadOf(p, 35.0f, -20.0f);
+        Spark(play, &at, 200, 200, 255, 600, 6);
+    }
+    if (--sZ.dashT <= 0 || sZ.wallTouch) {
+        p->stateFlags3 &= ~PLAYER_STATE3_PAUSE_ACTION_FUNC;
+        p->linearVelocity = speed * 0.5f;
+        play->func_11D54(p, play);
+        sZ.dashT = 0;
+    }
+}
+
+// On the ground, nothing else under way: A a jump, L a dash
+bool ReadMovement(PlayState* play, Player* p, Input* input, bool aIsJump) {
+    if (Busy(play, p) || !Grounded(p)) {
+        return false;
+    }
+    if (sZ.landT < 1000) {
+        sZ.landT++;
+    }
+    if (aIsJump && CHECK_BTN_ALL(input->press.button, BTN_A) && Tune("zwei.jump", 1.0f, 0, 1)) {
+        s16 yaw;
+        f32 amt;
+        bool steer = StickWorld(play, input, &yaw, &amt);
+        f32 run = fabsf(p->linearVelocity);
+        // jumping again just as he lands: higher each time (the third a spinning one)
+        if (sZ.landT <= (s16)Tune("zwei.chain_jump_window", 8.0f, 0, 60)) {
+            sZ.jumpChain = (u8)MIN(sZ.jumpChain + 1, 2);
+        } else {
+            sZ.jumpChain = 0;
+        }
+        static const f32 kUp[3] = { 13.0f, 16.0f, 20.0f };
+        static const char* kKeys[3] = { "zwei.jump1", "zwei.jump2", "zwei.jump3" };
+        f32 up = GdfTune(kKeys[sZ.jumpChain], kUp[sZ.jumpChain]);
+        const char* anim = (sZ.jumpChain == 2) ? gPlayerAnim_link_fighter_Lrolling_kiru
+                           : (sZ.jumpChain == 1) ? gPlayerAnim_link_fighter_front_jump
+                                                 : gPlayerAnim_link_normal_jump;
+        StartJump(play, p, up, steer ? MAX(run, amt * GdfTune("zwei.air_speed", 10.0f)) : run * 0.5f,
+                  steer ? yaw : p->actor.shape.rot.y, anim, sZ.jumpChain == 2);
+        sZ.airJumps = 0;
+        sZ.dashJump = false;
+        input->press.button &= ~BTN_A;
+        input->cur.button &= ~BTN_A;
+        return true;
+    }
+    if (CHECK_BTN_ALL(input->press.button, BTN_L) && !CHECK_BTN_ALL(input->cur.button, BTN_B) &&
+        Tune("zwei.dash", 1.0f, 0, 1)) {
+        s16 yaw;
+        f32 amt;
+        sZ.dashYaw = StickWorld(play, input, &yaw, &amt) ? yaw : p->actor.shape.rot.y;
+        sZ.dashT = (s16)Tune("zwei.dash_frames", 14.0f, 1, 120);
+        HandsFree(p);
+        Anim(play, p, gPlayerAnim_link_fighter_run, GdfTune("zwei.dash_anim_speed", 2.0f), -2.0f);
+        Sfx(p, "run", 1.0f, 0);
+        Sfx(p, "whoosh", 0.8f, 0);
+        DustPuff(play, p, 8, 20.0f);
+        return true;
+    }
+    return false;
+}
+
+// ---- After the fight: a quip ----
+
+// When every foe near him is down (after he's fought them), he says one of these: on screen, and in his voice if
+// there's a zwei_sounds/quip_NN.wav for it. Each once before any comes round again
+const char* const sQuips[10] = {
+    "Hmph. It's already over?",
+    "Pathetic! Where's the challenge in this?",
+    "I need a smoke...",
+    "...Another day in this city.",
+    "Tch. Didn't even break a sweat.",
+    "Next time, bring friends.",
+    "That all you got?",
+    "Should've stayed in bed.",
+    "Too slow. Way too slow.",
+    "Wake me when it gets interesting.",
+};
+
+s32 FoesNear(PlayState* play, Player* p) {
+    s32 n = 0;
+    f32 range = GdfTune("zwei.battle_range", 1200.0f);
+    for (s32 cat : { ACTORCAT_ENEMY, ACTORCAT_BOSS }) {
+        for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
+            if (!Hostile(a) || ((cat == ACTORCAT_ENEMY) && (a->colChkInfo.health == 0) &&
+                                (a->colChkInfo.damageTable != nullptr))) {
+                continue;
+            }
+            if (Actor_WorldDistXYZToActor(&p->actor, a) < range) {
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
+void SayQuip(Player* p) {
+    if ((sZ.quipsUsed & 0x3FF) == 0x3FF) {
+        sZ.quipsUsed = 0;
+    }
+    s32 left[10];
+    s32 n = 0;
+    for (s32 i = 0; i < 10; i++) {
+        if (!(sZ.quipsUsed & (1 << i))) {
+            left[n++] = i;
+        }
+    }
+    s32 q = left[(s32)Rand_ZeroFloat((f32)n) % n];
+    sZ.quipsUsed |= (u16)(1 << q);
+    sZ.quip = (s8)q;
+    sZ.quipT = (s16)Tune("zwei.quip_frames", 110.0f, 1, 6000);
+    char name[16];
+    snprintf(name, sizeof(name), "quip_%02d", q + 1);
+    if (!ZweiAudio_PlayEx(name, GdfTune("zwei.voice_volume", 1.0f), 1.0f, 1)) {
+        Voice(p, SAY_TAUNT);
+    }
+    if (q == 2) {
+        sZ.puffT = 1; // ("I need a smoke...": a long drag)
+    }
+}
+
+void UpdateBattle(PlayState* play, Player* p) {
+    if (sZ.quipT > 0) {
+        sZ.quipT--;
+    }
+    if (sZ.rankT > 0) {
+        sZ.rankT--;
+    }
+    if (sZ.quipCd > 0) {
+        sZ.quipCd--;
+    }
+    if (sZ.battleT < 30000) {
+        sZ.battleT++;
+    }
+    if (!sZ.inBattle || (GdfTune("zwei.quips", 1.0f) == 0.0f)) {
+        return;
+    }
+    if (FoesNear(play, p) > 0) {
+        sZ.clearT = 0;
+        // (walked off and left them: not a win)
+        if (sZ.battleT > (s16)Tune("zwei.battle_forget", 1200.0f, 60, 30000)) {
+            sZ.inBattle = false;
+        }
+        return;
+    }
+    if (sZ.clearT == 0) {
+        sZ.clearT = (s16)Tune("zwei.quip_delay", 40.0f, 1, 600);
+    }
+    if (--sZ.clearT == 0) {
+        sZ.inBattle = false;
+        if ((sZ.quipCd == 0) && !Busy(play, p) && (Rand_ZeroOne() < GdfTune("zwei.quip_chance", 1.0f))) {
+            SayQuip(p);
+            sZ.quipCd = (s16)Tune("zwei.quip_wait", 600.0f, 0, 30000);
+        }
     }
 }
 
@@ -1043,6 +1555,7 @@ void Smoke(PlayState* play, Player* p) {
 }
 
 void ResetState() {
+    sZ.inBattle = false;
     for (s32 i = 0; i < kLaunchSlots; i++) {
         if (sLaunch[i].state != 0) {
             GdfRagdoll_CancelSlot(i + 1);
@@ -1090,6 +1603,16 @@ void RegisterZwei() {
             sZ.move = ZM_NONE;
             sZ.pin = false;
         }
+        if (sFilteredFrame != play->gameplayFrames + 1) {
+            sZ.air = false;
+            sZ.dashT = 0;
+        }
+        if (sZ.air) {
+            p->actor.world.pos.y = sZ.y;
+            p->actor.velocity.y = 0.0f;
+            p->fallStartHeight = (s16)p->actor.world.pos.y;
+            p->fallDistance = 0;
+        }
         if (sZ.pin && (sZ.move != ZM_NONE)) {
             p->actor.world.pos.y = sZ.y;
             p->actor.velocity.y = 0.0f;
@@ -1107,6 +1630,15 @@ void RegisterZwei() {
         }
         UpdateBullets(play, p);
         UpdateNpcs(play);
+        UpdateBattle(play, p);
+        if ((sZ.casingT > 0) && (--sZ.casingT == 0)) {
+            Sfx(p, "casing", 0.6f, 0);
+        }
+        // hurt: a grunt of it
+        if ((sZ.lastHealth >= 0) && (gSaveContext.health < sZ.lastHealth) && (gSaveContext.health > 0)) {
+            Voice(p, SAY_HURT);
+        }
+        sZ.lastHealth = gSaveContext.health;
         Smoke(play, p);
         // the execution: everything but him all but stopped a while
         if (sZ.slowT > 0) {
@@ -1121,6 +1653,18 @@ void RegisterZwei() {
                 }
             }
         }
+    });
+    // the words on screen: the chain's rank, the quip
+    GameInteractor::Instance->RegisterGameHook<GameInteractor::OnPlayDrawEnd>([]() {
+        PlayState* play = gPlayState;
+        if (!Zwei_Active() || (play == nullptr) || ((sZ.rankT <= 0) && (sZ.quipT <= 0))) {
+            return;
+        }
+        static const char* const kRanks[9] = { "", "HIT", "HIT x2", "NICE x3", "SMASH x4",
+                                               "BRUTAL x5", "SAVAGE x6", "MERCILESS x7", "EXECUTED!!" };
+        const char* rank = ((sZ.rankT > 0) && (sZ.rankStep <= 8)) ? kRanks[sZ.rankStep] : nullptr;
+        const char* quip = ((sZ.quipT > 0) && (sZ.quip >= 0)) ? sQuips[sZ.quip] : nullptr;
+        Zwei_DrawWords(play, rank, sZ.rankStep, sZ.rankT, quip);
     });
     // ... and the screen red
     GameInteractor::Instance->RegisterGameHook<GameInteractor::OnPlayDrawEnd>([]() {
@@ -1163,6 +1707,11 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
                 (player->stateFlags2 & (PLAYER_STATE2_GRABBED_BY_ENEMY | PLAYER_STATE2_FROZEN)) ||
                 (gSaveContext.health <= 0) || (play->transitionTrigger != TRANS_TRIGGER_OFF);
     if (hurt) {
+        if (sZ.air || (sZ.dashT > 0)) {
+            sZ.air = false;
+            sZ.dashT = 0;
+            player->stateFlags3 &= ~PLAYER_STATE3_PAUSE_ACTION_FUNC;
+        }
         if (sZ.move != ZM_NONE) {
             sZ.move = ZM_NONE;
             sZ.pin = false;
@@ -1170,6 +1719,40 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
         }
         input->cur.button &= ~(BTN_B | BTN_R | BTN_L);
         input->press.button &= ~(BTN_B | BTN_R | BTN_L);
+        return;
+    }
+    if ((sZ.move == ZM_NONE) && sZ.air) {
+        // up in the air: his own physics; B a flying knee, R his pistols
+        if (CHECK_BTN_ALL(input->press.button, BTN_B) && (sZ.moveCd == 0)) {
+            sZ.air = false;
+            StartMove(play, player, ZM_KNEE);
+        } else {
+            AirUpdate(play, player, input);
+            if (CHECK_BTN_ALL(input->cur.button, BTN_R)) {
+                Input guns = *input;
+                guns.press.button &= BTN_R;
+                guns.cur.button &= BTN_R;
+                s16 before = sZ.fireCd;
+                ReadMoves(play, player, &guns);
+                // (a gun's kick: each shot holds his fall a moment)
+                if ((sZ.fireCd > before) && (sZ.vy < GdfTune("zwei.gun_hover_cap", 2.0f))) {
+                    sZ.vy += GdfTune("zwei.gun_hover", 2.2f);
+                }
+            }
+        }
+        input->cur.button = input->press.button = input->rel.button = 0;
+        input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
+        return;
+    }
+    if ((sZ.move == ZM_NONE) && (sZ.dashT > 0)) {
+        if (CHECK_BTN_ALL(input->press.button, BTN_B)) {
+            sZ.dashT = 0;
+            StartMove(play, player, ZM_SWEEP); // (a slide kick out of the dash)
+        } else {
+            DashUpdate(play, player, input);
+        }
+        input->cur.button = input->press.button = input->rel.button = 0;
+        input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
         return;
     }
     if (sZ.move != ZM_NONE) {
@@ -1182,6 +1765,21 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
         input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
         return;
     }
+    // A where it would roll or attack: his jump. L tapped: his dash
+    {
+        u16 doAction = play->interfaceCtx.unk_1F0;
+        bool aIsJump = (doAction == DO_ACTION_NONE) || (doAction == DO_ACTION_ATTACK) ||
+                       (doAction == DO_ACTION_JUMP) || (doAction == DO_ACTION_PUTAWAY);
+        if (ReadMovement(play, player, input, aIsJump)) {
+            input->cur.button = input->press.button = input->rel.button = 0;
+            input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
+            return;
+        }
+        if (aIsJump) {
+            input->press.button &= ~BTN_A; // (no roll: the dash is his)
+            input->cur.button &= ~BTN_A;
+        }
+    }
     ReadMoves(play, player, input);
     if (sZ.move != ZM_NONE) {
         RunMove(play, player);
@@ -1192,4 +1790,77 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
 
 extern "C" s32 Zwei_GunsOut(void) {
     return Zwei_Active() && (sZ.gunsOutT > 0);
+}
+
+// Player_PlaySteppingSfx: his boots on dirt (a heavier crunch when he runs)
+extern "C" s32 Zwei_Step(Player* player) {
+    if (!Zwei_Active() || (gPlayState == nullptr) || (player != GET_PLAYER(gPlayState)) ||
+        (player->stateFlags1 & PLAYER_STATE1_IN_WATER)) {
+        return false;
+    }
+    bool run = fabsf(player->linearVelocity) > GdfTune("zwei.run_step_speed", 6.0f);
+    return ZweiAudio_Play(run ? "run" : "step", GdfTune("zwei.step_volume", 0.8f) * GdfTune("zwei.sfx_volume", 1.0f));
+}
+
+// The words on screen: the chain's rank (top right, bigger down the chain, red at the end), the quip (low, in the
+// middle, his colour). The game's own little letters, with a shadow
+extern "C" void Zwei_DrawWords(PlayState* play, const char* rank, s32 step, s32 rankT, const char* quip) {
+    GraphicsContext* gfxCtx = play->state.gfxCtx;
+    GfxPrint printer;
+    Gfx* opa;
+    Gfx* gfx;
+
+    OPEN_DISPS(gfxCtx);
+    opa = POLY_OPA_DISP;
+    gfx = Graph_GfxPlusOne(opa);
+    gSPDisplayList(OVERLAY_DISP++, gfx);
+    GfxPrint_Init(&printer);
+    GfxPrint_Open(&printer, gfx);
+
+    if (rank != nullptr) {
+        s32 len = (s32)strlen(rank);
+        s32 x = 38 - len;
+        // (a shake on the big ones, as it lands)
+        if ((step >= 5) && (rankT > 60)) {
+            x += (rankT & 1) ? 1 : -1;
+        }
+        u8 a = (u8)MIN(rankT * 8, 255);
+        GfxPrint_SetColor(&printer, 0, 0, 0, a);
+        GfxPrint_SetPos(&printer, x + 1, 5);
+        GfxPrint_Printf(&printer, "%s", rank);
+        if (step >= 8) {
+            GfxPrint_SetColor(&printer, 255, 30, 30, a);
+        } else if (step >= 5) {
+            GfxPrint_SetColor(&printer, 255, 120, 40, a);
+        } else {
+            GfxPrint_SetColor(&printer, 255, 230, 120, a);
+        }
+        GfxPrint_SetPos(&printer, x, 4);
+        GfxPrint_Printf(&printer, "%s", rank);
+    }
+    if (quip != nullptr) {
+        s32 len = (s32)strlen(quip) + 2;
+        s32 x = MAX((40 - len) / 2, 0);
+        GfxPrint_SetColor(&printer, 0, 0, 0, 255);
+        GfxPrint_SetPos(&printer, x + 1, 23);
+        GfxPrint_Printf(&printer, "\"%s\"", quip);
+        GfxPrint_SetColor(&printer, 235, 225, 210, 255);
+        GfxPrint_SetPos(&printer, x, 22);
+        GfxPrint_Printf(&printer, "\"%s\"", quip);
+    }
+
+    gfx = GfxPrint_Close(&printer);
+    GfxPrint_Destroy(&printer);
+    gSPEndDisplayList(gfx++);
+    Graph_BranchDlist(opa, gfx);
+    POLY_OPA_DISP = gfx;
+    CLOSE_DISPS(gfxCtx);
+}
+
+// SpeedModifiers.cpp: how much faster than Link he runs
+extern "C" f32 Zwei_RunSpeedFactor(Player* player) {
+    if (!Zwei_Active() || (gPlayState == nullptr) || (player != GET_PLAYER(gPlayState))) {
+        return 1.0f;
+    }
+    return GdfTune("zwei.run_speed", 1.35f);
 }

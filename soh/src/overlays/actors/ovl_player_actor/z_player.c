@@ -1796,6 +1796,10 @@ void Player_PlaySteppingSfx(Player* this, f32 pitchAdjustment) {
     if (PlayAsGanondorf_OwnsFootsteps(this)) {
         return;
     }
+    // oot-z: Zwei's boots on dirt
+    if (Zwei_Step(this)) {
+        return;
+    }
 
     if (this->currentBoots == PLAYER_BOOTS_IRON) {
         sfxId = NA_SE_PL_WALK_HEAVYBOOTS;

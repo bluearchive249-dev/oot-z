@@ -10,6 +10,8 @@
 //   B in the air  flying knee
 //   L + B         sweep
 //   R             his pistols, left and right in turn; held, a rapid burst. Targeting, aimed at the foe
+//   A             a jump (held: higher; again on landing: double, triple); in the air a flip; on a wall, a kick
+//   L (tapped)    a dash (A in it: a dash jump; B in it: a slide kick)
 // A cigarette in his mouth, always: smoke curling off it. Every number is tunable (zwei.* in ganondorf_tuning.json).
 // Include after z64.h.
 
@@ -28,6 +30,18 @@ s32 Zwei_GunsOut(void);
 void Zwei_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex);
 // The cigarette's tip as drawn this frame (false: not drawn)
 s32 Zwei_GetCigaretteTip(Vec3f* out);
+// A pistol's muzzle as drawn this frame (0 left, 1 right; false: not in his hands)
+s32 Zwei_GetMuzzle(s32 hand, Vec3f* out);
+
+// ZweiAudio.cpp: his own sounds (zwei_sounds/: "gunshot" plays gunshot_1, gunshot_2... at random). False: no file
+s32 ZweiAudio_Has(const char* name);
+s32 ZweiAudio_Play(const char* name, f32 vol);
+s32 ZweiAudio_PlayEx(const char* name, f32 vol, f32 pitch, s32 group);
+void ZweiAudio_Mix(int16_t* samples, uint32_t frames);
+// Player_PlaySteppingSfx: his boots (true: played, Link's own step sound not wanted)
+s32 Zwei_Step(Player* player);
+// SpeedModifiers.cpp: his run, faster than Link's
+f32 Zwei_RunSpeedFactor(Player* player);
 
 #ifdef __cplusplus
 }

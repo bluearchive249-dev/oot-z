@@ -1063,6 +1063,7 @@ extern "C" void OTRMessage_Init();
 extern "C" void AudioMgr_CreateNextAudioBuffer(s16* samples, u32 num_samples);
 extern "C" void AudioPlayer_Play(const uint8_t* buf, uint32_t len);
 #include "soh/Enhancements/ExtraModes/GanondorfDance.h"
+extern "C" void ZweiAudio_Mix(int16_t* samples, uint32_t frames);
 int AudioPlayer_Buffered(void);
 extern "C" int AudioPlayer_GetDesiredBuffered(void);
 std::unordered_map<std::string, ExtensionEntry> ExtensionCache;
@@ -1101,6 +1102,8 @@ void OTRAudio_Thread() {
 
         // Play as Ganondorf: his dance song mixed in
         GanondorfDance_Mix(audio_buffer, num_audio_samples * AUDIO_FRAMES_PER_UPDATE);
+        // oot-z: Zwei's own sounds and voice
+        ZweiAudio_Mix(audio_buffer, num_audio_samples * AUDIO_FRAMES_PER_UPDATE);
 
         AudioPlayer_Play((u8*)audio_buffer,
                          num_audio_samples * (sizeof(int16_t) * NUM_AUDIO_CHANNELS * AUDIO_FRAMES_PER_UPDATE));

@@ -123,18 +123,29 @@ struct ZweiGroup {
 
 #include "ZweiMeshData.inc"
 
+struct ZweiGunTri {
+    u8 col;      // (0 the steel, 1 the grip)
+    f32 v[3][3]; // (gun units: the grip's middle at 0, x along the barrel, y up, z side; 1 = its length)
+    f32 n[3];
+};
+#include "ZweiGunData.inc"
+
 constexpr s32 kGroupCount = (s32)(sizeof(kZweiGroups) / sizeof(kZweiGroups[0]));
 // (the extras, after the model's palette)
-constexpr s32 G_CIG = kGroupCount, G_EMBER = kGroupCount + 1, G_GUN = kGroupCount + 2, G_TOTAL = kGroupCount + 3;
+constexpr s32 G_CIG = kGroupCount, G_EMBER = kGroupCount + 1, G_GUN = kGroupCount + 2, G_GRIP = kGroupCount + 3,
+              G_TOTAL = kGroupCount + 4;
 
 struct ExtraDef {
     const char* key;
     u8 rgb[3];
 };
-const ExtraDef sExtras[3] = {
+const ExtraDef sExtras[4] = {
     { "zwei.model.cigarette", { 235, 232, 225 } },
     { "zwei.model.ember", { 255, 110, 30 } },
-    { "zwei.model.guns", { 40, 40, 44 } },
+    // (the pistol's own colours, a shade brighter: its texture's average is darker than the steel looks)
+    { "zwei.model.gun_steel", { (u8)MIN(kZweiGunColors[0][0] * 3 / 2, 255), (u8)MIN(kZweiGunColors[0][1] * 3 / 2, 255),
+                                (u8)MIN(kZweiGunColors[0][2] * 3 / 2, 255) } },
+    { "zwei.model.gun_grip", { kZweiGunColors[1][0], kZweiGunColors[1][1], kZweiGunColors[1][2] } },
 };
 
 struct ZTri {
@@ -201,6 +212,8 @@ f32 MT(const char* key, f32 def) {
 
 Vec3f sCigTip = { 0.0f, 0.0f, 0.0f };
 bool sCigTipValid = false;
+Vec3f sMuzzle[2] = {};
+bool sMuzzleValid = false;
 
 void BuildZwei(PlayState* play, Player* p) {
     (void)play;
@@ -308,29 +321,38 @@ void BuildZwei(PlayState* play, Player* p) {
         sCigTipValid = true;
     }
 
-    // the pistols: in his hands while he shoots, at his hips under the coat when not
+    // the pistols (the author's model, both): in his hands while he shoots, at his hips under the coat when not
     {
-        f32 gl = MT("zwei.model.gun_length", 0.055f) * s;
-        f32 gw = 0.010f * s, gh = 0.018f * s;
+        f32 size = MT("zwei.model.gun_size", 0.13f) * s;
         Vec3f tr = Cross(tu, tf);
         for (s32 i = 0; i < 2; i++) {
-            Vec3f grip, barrelDir, up;
+            Vec3f grip, fwd, up;
             if (Zwei_GunsOut()) {
                 Vec3f fore = Norm(Sub(wr[i], el[i]), F);
-                grip = Add(wr[i], Mul(fore, 0.025f * s));
-                barrelDir = F;
-                up = Ortho(worldUp, barrelDir, worldUp);
+                grip = Add(wr[i], Mul(fore, MT("zwei.model.gun_in_hand", 0.03f) * s));
+                fwd = F;
+                up = Ortho(worldUp, fwd, worldUp);
             } else {
                 Vec3f side = Norm(Sub(hips[i], waist), tr);
-                grip = Add(Add(hips[i], Mul(side, 0.035f * s)), Mul(tu, -0.01f * s));
-                barrelDir = Vec3f{ 0.0f, -1.0f, 0.0f };
-                up = Ortho(F, barrelDir, F);
+                grip = Add(Add(hips[i], Mul(side, 0.035f * s)), Mul(tu, 0.01f * s));
+                fwd = Vec3f{ 0.0f, -1.0f, 0.0f };
+                up = Ortho(Mul(F, -1.0f), fwd, F);
             }
-            Vec3f back = Add(grip, Add(Mul(barrelDir, -0.012f * s), Mul(up, 0.009f * s)));
-            Box(G_GUN, back, Add(back, Mul(barrelDir, gl)), up, gw, gh);
-            Box(G_GUN, Add(grip, Mul(up, 0.006f * s)), Add(Add(grip, Mul(up, -0.03f * s)), Mul(barrelDir, -0.009f * s)),
-                barrelDir, gw, gh * 0.9f);
+            Vec3f side = Cross(fwd, up);
+            auto G = [&](const f32* v) {
+                return Add(grip, Add(Mul(fwd, v[0] * size), Add(Mul(up, v[1] * size), Mul(side, v[2] * size))));
+            };
+            for (const ZweiGunTri& t : kZweiGunTris) {
+                ZTri tri;
+                for (s32 k = 0; k < 3; k++) {
+                    tri.p[k] = G(t.v[k]);
+                }
+                tri.n = Norm(Add(Mul(fwd, t.n[0]), Add(Mul(up, t.n[1]), Mul(side, t.n[2]))));
+                sTris[(t.col == 0) ? G_GUN : G_GRIP].push_back(tri);
+            }
+            sMuzzle[i] = G(kZweiGunMuzzle);
         }
+        sMuzzleValid = Zwei_GunsOut();
     }
 }
 
@@ -477,6 +499,7 @@ extern "C" void Zwei_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex
         }
     }
     sCigTipValid = false;
+    sMuzzleValid = false;
     BuildZwei(play, player);
     DrawZwei(play, player);
 }
@@ -490,5 +513,17 @@ extern "C" s32 Zwei_GetCigaretteTip(Vec3f* out) {
     f32 scale = GdfTune("zwei.scale", 1.15f);
     Vec3f o = p->actor.world.pos;
     *out = Add(o, Mul(Sub(sCigTip, o), scale));
+    return true;
+}
+
+// A pistol's muzzle as drawn this frame (0 left, 1 right; scaled as he is). False: not in his hands, or not drawn
+extern "C" s32 Zwei_GetMuzzle(s32 hand, Vec3f* out) {
+    if (!sMuzzleValid || (gPlayState == nullptr) || (hand < 0) || (hand > 1)) {
+        return false;
+    }
+    Player* p = GET_PLAYER(gPlayState);
+    f32 scale = GdfTune("zwei.scale", 1.15f);
+    Vec3f o = p->actor.world.pos;
+    *out = Add(o, Mul(Sub(sMuzzle[hand], o), scale));
     return true;
 }
