@@ -4,6 +4,7 @@
 #include "ZweiRigCore.h"
 #include "ZweiRigData.inc"
 
+#include <algorithm>
 #include <math.h>
 #include <string.h>
 #include <unordered_map>
@@ -40,6 +41,64 @@ inline V RotY(double a, V v) {
     return { c * v.x + s * v.z, v.y, -s * v.x + c * v.z };
 }
 
+// ---- His legs' girth: thighs and shins scaled out from each bone's own middle (across it, not along it)
+double sGirth = 1.0;
+bool IsLegLimb(int l) {
+    return (l == 19) || (l == 20) || (l == 22) || (l == 23);
+}
+// (only his body: the coat's own corners stay where the coat is, or they'd tear off his thighs)
+bool IsCoatCorner(int c) {
+    static std::vector<uint8_t> coat;
+    if (coat.empty()) {
+        coat.assign(kCorners, 0);
+        for (int f = 0; f < kCoatFaces; f++) {
+            for (int k = 0; k < 3; k++) {
+                coat[kCoatFace[f] * 3 + k] = 1;
+            }
+        }
+    }
+    return coat[c] != 0;
+}
+double LegLen(int l) {
+    return kLimbPos[(l + 1) * 3];
+}
+double Smooth(double e0, double e1, double x) {
+    double t = std::min(1.0, std::max(0.0, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+}
+// (thighs eased in below the hip, so his seat and waist stay put; shins eased out above the shoe)
+double GirthAt(int l, double x) {
+    double t = x / LegLen(l);
+    double f = ((l == 19) || (l == 22)) ? Smooth(0.15, 0.35, t) : 1 - Smooth(0.85, 1.0, t);
+    return 1 + (sGirth - 1) * f;
+}
+// (each bone's middle, across it: his body's corners on the middle half of the bone, averaged)
+const float* LegCenter(int l) {
+    static float c[25][2];
+    static bool ready = false;
+    if (!ready) {
+        double s[25][3] = {};
+        for (int i = 0; i < kCorners * 4; i++) {
+            int lb = kInflLimb[i];
+            if (!IsLegLimb(lb) || (kInflW[i] <= 0.5f) || IsCoatCorner(i / 4)) {
+                continue;
+            }
+            double x = kInflLoc[i * 3] / LegLen(lb);
+            if ((x > 0.3) && (x < 0.8)) {
+                s[lb][0] += kInflLoc[i * 3 + 1];
+                s[lb][1] += kInflLoc[i * 3 + 2];
+                s[lb][2] += 1;
+            }
+        }
+        for (int lb = 0; lb < 25; lb++) {
+            c[lb][0] = (float)(s[lb][2] > 0 ? s[lb][0] / s[lb][2] : 0);
+            c[lb][1] = (float)(s[lb][2] > 0 ? s[lb][1] / s[lb][2] : 0);
+        }
+        ready = true;
+    }
+    return c[l];
+}
+
 // ---- The cloth (EnGanonMant_UpdateStrand as ported for the offline tests: cloth.py)
 V sPos[kStrands][kJoints];
 V sVel[kStrands][kJoints];
@@ -55,6 +114,10 @@ void ClothCaps(const Mat* limb, Cap* out) {
         V a = ProbeV(limb, kClothCapProbe[c * 2]);
         V b = kClothCapPoint[c] ? a + V{ 0.001, 0.001, 0.001 } : ProbeV(limb, kClothCapProbe[c * 2 + 1]);
         out[c] = { a, b, kClothCapR[c] };
+        // (his thighs and shins, as thick as they're drawn: capsules 8 to 11)
+        if ((c >= 8) && (c <= 11)) {
+            out[c].r = (kClothCapR[c] - kGap) * sGirth + kGap;
+        }
     }
 }
 
@@ -239,6 +302,10 @@ void ClothStep(const Mat* limb, float yawF, float billow, float phaseStep, float
     }
 }
 
+void SetLegGirth(float g) {
+    sGirth = g;
+}
+
 const Tables& GetTables() {
     static const Tables t = { kFaces,        kFaceRGB,     kFaceTextured,     kCornerUV,  kAtlas,
                               kAtlasRGBA32,  kLimbPos,     kLimbPosSet,       kOwnJoints, kMean_Walk,
@@ -288,7 +355,17 @@ void Deform(const Mat* limb, float yawF, float (*out)[3]) {
             if (w <= 0) {
                 continue;
             }
-            p = p + Xf(limb[kInflLimb[c * 4 + k]], &kInflLoc[(c * 4 + k) * 3]) * w;
+            int lb = kInflLimb[c * 4 + k];
+            const float* loc = &kInflLoc[(c * 4 + k) * 3];
+            if (IsLegLimb(lb) && (sGirth != 1.0) && !IsCoatCorner(c)) {
+                const float* ctr = LegCenter(lb);
+                double gg = GirthAt(lb, loc[0]);
+                float g[3] = { loc[0], (float)(ctr[0] + (loc[1] - ctr[0]) * gg),
+                               (float)(ctr[1] + (loc[2] - ctr[1]) * gg) };
+                p = p + Xf(limb[lb], g) * w;
+            } else {
+                p = p + Xf(limb[lb], loc) * w;
+            }
         }
         sk[c] = p;
     }

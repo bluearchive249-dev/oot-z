@@ -36,6 +36,8 @@ s32 Zwei_GetMuzzle(s32 hand, Vec3f* out);
 // The move under way for his body on Ganondorf's skeleton (ZM_*: 1 jab .. 8 execution, 9 back kick, 10 knee,
 // 11 sweep; 0 none), how far into it, when its blow lands, its length
 s32 Zwei_RigMove(f32* t, f32* hit, f32* len);
+// Each pistol's kick, 1 as it fires down to 0
+f32 Zwei_RigRecoil(s32 hand);
 // On his own jumps (1, 2 a flip; 0 not), how fast he's rising
 s32 Zwei_RigAir(f32* vy);
 
@@ -51,6 +53,8 @@ void ZweiRig_Reset(void);
 const s16* ZweiRig_OwnJoints(void);
 const f32* ZweiRig_ClipMean(s32 sprint);
 const f32* ZweiRig_ToeDir(s32 right);
+// His bone lengths (each limb's place on its parent, 0 where it's Ganondorf's own)
+const f32* ZweiRig_LimbPosTable(void);
 // His pistols' muzzles and his cigarette's tip as drawn this frame (false: not drawn)
 s32 ZweiRig_GetMuzzle(s32 hand, Vec3f* out);
 s32 ZweiRig_GetCigaretteTip(Vec3f* out);

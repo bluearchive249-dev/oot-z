@@ -149,6 +149,10 @@ extern "C" void ZweiRig_LimbPos(s32 limbIndex, Vec3f* pos) {
     pos->z = T().limbPos[i * 3 + 2];
 }
 
+extern "C" const f32* ZweiRig_LimbPosTable(void) {
+    return T().limbPos;
+}
+
 extern "C" const s16* ZweiRig_OwnJoints(void) {
     return T().ownJoints;
 }
@@ -190,6 +194,7 @@ extern "C" void ZweiRig_Draw(PlayState* play, Actor* actor, MtxF* limbWorld, f32
     }
 
     // ---- Him, this frame
+    ZweiRig::SetLegGirth(GdfTune("zwei.rig.leg_girth", 1.3f));
     sOut.resize((size_t)t.faces * 9);
     float(*p)[3] = (float(*)[3])sOut.data();
     ZweiRig::Deform(M, yaw, p);

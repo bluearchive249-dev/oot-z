@@ -137,6 +137,7 @@ struct ZweiState {
     s16 fireCd = 0;
     s16 rHeld = 0;
     s16 gunsOutT = 0;     // his pistols in his hands a while after a shot
+    s16 recoilT[2] = {};  // each pistol's kick (for his body on Ganondorf's skeleton: the arm thrown up, his chest jolted)
     s16 smokeT = 0;
 };
 ZweiState sZ;
@@ -346,6 +347,7 @@ void Fire(PlayState* play, Player* p) {
     sZ.gunsOutT = (s16)Tune("zwei.guns_out", 60.0f, 0, 6000);
     u8 hand = sZ.hand;
     sZ.hand ^= 1;
+    sZ.recoilT[hand] = (s16)Tune("zwei.rig.recoil_frames", 7.0f, 1, 60);
     Vec3f from = Muzzle(p, hand);
     f32 speed = GdfTune("zwei.bullet_speed", 70.0f);
     Actor* aim = Targeted(p);
@@ -1073,6 +1075,11 @@ void ReadMoves(PlayState* play, Player* p, Input* input) {
     }
 
     // the pistols: R, left and right in turn; held, a burst
+    for (s32 h = 0; h < 2; h++) {
+        if (sZ.recoilT[h] > 0) {
+            sZ.recoilT[h]--;
+        }
+    }
     if (sZ.fireCd > 0) {
         sZ.fireCd--;
     }
@@ -1809,6 +1816,15 @@ extern "C" s32 Zwei_RigMove(f32* t, f32* hit, f32* len) {
     *len = MoveTune(sZ.move, "len", sMoves[sZ.move].len);
     return sZ.move;
 }
+// Each pistol's kick, 1 as it fires down to 0 (0 left, 1 right)
+extern "C" f32 Zwei_RigRecoil(s32 hand) {
+    if (!Zwei_Active() || (hand < 0) || (hand > 1)) {
+        return 0.0f;
+    }
+    f32 n = GdfTune("zwei.rig.recoil_frames", 7.0f);
+    return CLAMP(sZ.recoilT[hand] / MAX(n, 1.0f), 0.0f, 1.0f);
+}
+
 // In the air on his own jumps (and how fast he's rising: up +, falling -); 2: a flip
 extern "C" s32 Zwei_RigAir(f32* vy) {
     if (!Zwei_Active() || !sZ.air) {

@@ -15028,6 +15028,108 @@ static void BossGanon_Player_ZweiFeet(BossGanon* this, f32 weight) {
     }
 }
 
+// His feet planted (the user: "too floppy, not really connecting to the ground like a man of his stature would"):
+// the lower foot, and the other as it comes down near it, turned so its sole lies flat on the ground (as it does in
+// his own stance), by how much he's walking
+static void BossGanon_Player_ZweiPlant(BossGanon* this, f32 weight) {
+    static const s8 sChain[2][5] = { { 0, 18, 19, 20, 21 }, { 0, 18, 22, 23, 24 } };
+    static f32 sUp[2][3];
+    static s32 sUpReady = false;
+    Vec3s* joints = this->skelAnime.jointTable;
+    const f32* lp = ZweiRig_LimbPosTable();
+    GdfMat3 W[2][5];
+    f32 P[2][5][3];
+    f32 ankle[2];
+    s32 leg;
+    s32 k;
+    s32 r;
+
+    if (weight <= 0.0f) {
+        return;
+    }
+    // (his soles' up, in each foot's own space: from his own stance)
+    if (!sUpReady) {
+        const s16* own = ZweiRig_OwnJoints();
+
+        for (leg = 0; leg < 2; leg++) {
+            GdfMat3 m, a, n;
+            Vec3s o;
+
+            memset(m, 0, sizeof(m));
+            m[0][0] = m[1][1] = m[2][2] = 1.0f;
+            for (k = 0; k < 5; k++) {
+                o.x = own[(1 + sChain[leg][k]) * 3 + 0], o.y = own[(1 + sChain[leg][k]) * 3 + 1];
+                o.z = own[(1 + sChain[leg][k]) * 3 + 2];
+                BossGanon_Pg_FromRot(&o, a);
+                BossGanon_Pg_Mul(m, a, n, false);
+                memcpy(m, n, sizeof(GdfMat3));
+            }
+            for (r = 0; r < 3; r++) {
+                sUp[leg][r] = m[1][r]; // (m^T (0, 1, 0))
+            }
+        }
+        sUpReady = true;
+    }
+    // (where his ankles are: his own bone lengths, this pose's turns)
+    for (leg = 0; leg < 2; leg++) {
+        for (k = 0; k < 5; k++) {
+            GdfMat3 a;
+            s32 l = sChain[leg][k];
+
+            BossGanon_Pg_FromRot(&joints[1 + l], a);
+            if (k == 0) {
+                memcpy(W[leg][0], a, sizeof(GdfMat3));
+                P[leg][0][0] = P[leg][0][1] = P[leg][0][2] = 0.0f;
+            } else {
+                for (r = 0; r < 3; r++) {
+                    P[leg][k][r] = P[leg][k - 1][r] + W[leg][k - 1][r][0] * lp[l * 3 + 0] +
+                                   W[leg][k - 1][r][1] * lp[l * 3 + 1] + W[leg][k - 1][r][2] * lp[l * 3 + 2];
+                }
+                BossGanon_Pg_Mul(W[leg][k - 1], a, W[leg][k], false);
+            }
+        }
+        ankle[leg] = P[leg][4][1];
+    }
+    for (leg = 0; leg < 2; leg++) {
+        f32 lift = ankle[leg] - MIN(ankle[0], ankle[1]);
+        f32 p = weight * (1.0f - CLAMP(lift / GdfTune("zwei.rig.plant_range", 700.0f), 0.0f, 1.0f));
+        f32 cur[3];
+        f32 ax[3];
+        f32 ln;
+        f32 ang;
+        GdfMat3 turn, foot, local;
+
+        if (p <= 0.0f) {
+            continue;
+        }
+        for (r = 0; r < 3; r++) {
+            cur[r] = W[leg][4][r][0] * sUp[leg][0] + W[leg][4][r][1] * sUp[leg][1] + W[leg][4][r][2] * sUp[leg][2];
+        }
+        // (from his sole's up now to straight up: about cur x up)
+        ax[0] = -cur[2];
+        ax[1] = 0.0f;
+        ax[2] = cur[0];
+        ln = sqrtf(SQ(ax[0]) + SQ(ax[2]));
+        if (ln < 0.0001f) {
+            continue;
+        }
+        ang = atan2f(ln, cur[1]) * p;
+        ax[0] /= ln;
+        ax[2] /= ln;
+        {
+            f32 c = cosf(ang), s = sinf(ang), v = 1.0f - c;
+            f32 x = ax[0], y = ax[1], z = ax[2];
+
+            turn[0][0] = c + x * x * v, turn[0][1] = x * y * v - z * s, turn[0][2] = x * z * v + y * s;
+            turn[1][0] = y * x * v + z * s, turn[1][1] = c + y * y * v, turn[1][2] = y * z * v - x * s;
+            turn[2][0] = z * x * v - y * s, turn[2][1] = z * y * v + x * s, turn[2][2] = c + z * z * v;
+        }
+        BossGanon_Pg_Mul(turn, W[leg][4], foot, false);
+        BossGanon_Pg_Mul(W[leg][3], foot, local, true);
+        BossGanon_Pg_ToRot(local, &joints[1 + sChain[leg][4]]);
+    }
+}
+
 static void BossGanon_Player_ZweiWalk(BossGanon* this, PlayState* play, f32 speed) {
     Vec3s* joints = this->skelAnime.jointTable;
     const s16* own = ZweiRig_OwnJoints();
@@ -15081,6 +15183,7 @@ static void BossGanon_Player_ZweiWalk(BossGanon* this, PlayState* play, f32 spee
         BossGanon_Pg_ToRot(c, &joints[1 + 1]);
     }
     BossGanon_Player_ZweiFeet(this, this->playerWalkWeight);
+    BossGanon_Player_ZweiPlant(this, this->playerWalkWeight);
 }
 
 // ---- oot-z: Zwei's moves on his body ----
@@ -15136,7 +15239,10 @@ static void BossGanon_Player_ZweiAim(BossGanon* this, f32 weight) {
     BossGanon_Pg_FromRot(&joints[1 + 1], tmp);
     BossGanon_Pg_Mul(root, tmp, chest, false);
     for (side = 0; side < 2; side++) {
-        f32 dir[3] = { (side == 0) ? 0.12f : -0.12f, GdfTune("zwei.rig.aim_up", -0.05f), 1.0f };
+        // (each shot kicks its arm up, the forearm most, and back down over the kick's frames)
+        f32 kick = Zwei_RigRecoil(side);
+        f32 up = GdfTune("zwei.rig.aim_up", -0.05f) + kick * kick * GdfTune("zwei.rig.recoil_lift", 0.9f);
+        f32 dir[3] = { (side == 0) ? 0.12f : -0.12f, up, 1.0f };
         f32 l = sqrtf(SQ(dir[0]) + SQ(dir[1]) + SQ(dir[2]));
 
         dir[0] /= l, dir[1] /= l, dir[2] /= l;
@@ -15152,6 +15258,20 @@ static void BossGanon_Player_ZweiAim(BossGanon* this, f32 weight) {
         BossGanon_Pg_ToRot(local, &joints[1 + sArms[side][1]]);
         BossGanon_Pg_Mul(upper, fore, local, true);
         BossGanon_Pg_ToRot(local, &joints[1 + sArms[side][2]]);
+    }
+    // (and his chest jolted back by the shot, his body knocked back a touch)
+    {
+        f32 jolt = MAX(Zwei_RigRecoil(0), Zwei_RigRecoil(1));
+
+        if (jolt > 0.0f) {
+            GdfMat3 a, l, c;
+
+            BossGanon_Pg_FromRot(&joints[1 + 1], a);
+            BossGanon_Player_ZLean(-GdfTune("zwei.rig.recoil_chest", 6.0f) * jolt * jolt, l);
+            BossGanon_Player_ZMul(l, a, c);
+            BossGanon_Pg_ToRot(c, &joints[1 + 1]);
+            joints[0].z -= (s16)(GdfTune("zwei.rig.recoil_push", 150.0f) * jolt * jolt);
+        }
     }
 }
 
@@ -15200,13 +15320,36 @@ static void BossGanon_Player_ZweiPose(BossGanon* this, PlayState* play) {
         f32 row;
         f32 w = CLAMP(t / 2.0f, 0.0f, 1.0f) * CLAMP((len - t) / 4.0f, 0.0f, 1.0f);
 
+        f32 hold = GdfTune("zwei.rig.hit_hold", 2.0f);
+        f32 snap;
+
+        // Lively (the user: "the punch combo is not lively enough"): the wind-up slow and the blow fast into the hit
+        // (squared), held there a beat, then eased back; his body thrown into it, leaning in and stepping through
         hit = MAX(hit, 1.0f);
         if (t <= hit) {
-            row = m->r0 + (m->rHit - m->r0) * (t / hit);
+            f32 u = t / hit;
+
+            row = m->r0 + (m->rHit - m->r0) * u * u;
+        } else if (t <= hit + hold) {
+            row = m->rHit;
         } else {
-            row = m->rHit + (m->rEnd - m->rHit) * CLAMP((t - hit) / MAX(len - hit, 1.0f), 0.0f, 1.0f);
+            f32 v = CLAMP((t - hit - hold) / MAX(len - hit - hold, 1.0f), 0.0f, 1.0f);
+
+            row = m->rHit + (m->rEnd - m->rHit) * v * v * (3.0f - 2.0f * v);
         }
         BossGanon_Player_ZweiOneShot(this, m->clip, m->count, row, w);
+        // (into the blow: most at the hit, gone by the end)
+        snap = (t <= hit) ? SQ(t / hit) : (1.0f - CLAMP((t - hit - hold) / MAX(len - hit - hold, 1.0f), 0.0f, 1.0f));
+        snap *= w;
+        if (snap > 0.0f) {
+            GdfMat3 a, l, c;
+
+            BossGanon_Pg_FromRot(&joints[1 + 1], a);
+            BossGanon_Player_ZLean(GdfTune("zwei.rig.hit_lean", 10.0f) * snap, l);
+            BossGanon_Player_ZMul(l, a, c);
+            BossGanon_Pg_ToRot(c, &joints[1 + 1]);
+            joints[0].z += (s16)(GdfTune("zwei.rig.hit_lunge", 450.0f) * snap);
+        }
     } else if (Zwei_GunsOut()) {
         BossGanon_Player_ZweiAim(this, 1.0f);
     }

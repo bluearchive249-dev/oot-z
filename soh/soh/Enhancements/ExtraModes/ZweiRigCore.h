@@ -21,6 +21,9 @@ void ClothStep(const Mat* limb, float yaw, float billow, float phaseStep, float 
 // Every corner of his mesh (three per face, ZweiRigData::kFaces of them), where it's drawn this frame, in the
 // skeleton's space (before he's set on the floor and shrunk to his height)
 void Deform(const Mat* limb, float yaw, float (*out)[3]);
+// How much thicker his thighs and shins are drawn than modelled (1: as modelled; the user found them spindly)
+void SetLegGirth(float g);
+
 // The baked tables the game side draws and poses him with
 struct Tables {
     int faces;
