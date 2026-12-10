@@ -46,10 +46,18 @@ bool Enabled() {
     return CVarGetInteger(CVAR_ZWEI("Enabled"), 1) != 0;
 }
 
-// Ganondorf's own systems off while Zwei is played (this build is Zwei's)
+// Ganondorf's mode under Zwei: on while he's on Ganondorf's skeleton (Zwei.Rig, the default: Ganondorf's walks,
+// runs and moves, Zwei's model, coat and posture), off for the old way (Zwei on Link's body, his own moves)
+bool RigWanted() {
+    return CVarGetInteger(CVAR_ZWEI("Rig"), 1) != 0;
+}
 void SuspendGanondorf() {
-    if (Enabled() && CVarGetInteger(CVAR_GDF_ENABLED, 1)) {
-        CVarSetInteger(CVAR_GDF_ENABLED, 0);
+    if (!Enabled()) {
+        return;
+    }
+    s32 want = RigWanted() ? 1 : 0;
+    if (CVarGetInteger(CVAR_GDF_ENABLED, 1) != want) {
+        CVarSetInteger(CVAR_GDF_ENABLED, want);
         Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
     }
 }
@@ -1582,6 +1590,7 @@ void RegisterZwei() {
     GameInteractor::Instance->RegisterGameHook<GameInteractor::OnSceneInit>([](int16_t sceneNum) {
         (void)sceneNum;
         ResetState();
+        ZweiRig_Reset();
     });
     // After Link's own update: the knee's height, his bullets, his smoke
     GameInteractor::Instance->RegisterGameHook<GameInteractor::OnPlayerUpdate>([]() {
@@ -1689,6 +1698,10 @@ extern "C" s32 Zwei_Active(void) {
 
 extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) {
     if (!Zwei_Active() || (player != GET_PLAYER(play))) {
+        return;
+    }
+    // (on Ganondorf's skeleton, Ganondorf's own moves for now: Zwei's kicks and pistols come to it next)
+    if (ZweiRig_Active()) {
         return;
     }
     if (sZ.player != player) {

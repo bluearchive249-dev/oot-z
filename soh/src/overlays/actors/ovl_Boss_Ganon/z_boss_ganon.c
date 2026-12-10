@@ -27,6 +27,7 @@
 #include "soh/Enhancements/ExtraModes/GanondorfHeroLink.h"
 #include "soh/Enhancements/ExtraModes/GanondorfDance.h"
 #include "soh/Enhancements/ExtraModes/GanondorfRagdoll.h"
+#include "soh/Enhancements/ExtraModes/ZweiMode.h" // oot-z: Zwei on his skeleton
 #include "textures/icon_item_field_static/icon_item_field_static.h" // SoH: the map on the intro's war table
 #include "overlays/actors/ovl_En_Horse_Ganon/z_en_horse_ganon.h" // SoH: the Gerudo intro's horse
 #include "overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.h"
@@ -4540,6 +4541,12 @@ s32 BossGanon_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3
         *dList = NULL;
     }
 
+    // oot-z: Zwei's skeleton is Ganondorf's with Zwei's own bone lengths, and Zwei's model in place of his
+    if ((this == sPlayerGanondorf) && !sGdfPgCapture && ZweiRig_Active()) {
+        ZweiRig_LimbPos(limbIndex, pos);
+        *dList = NULL;
+    }
+
     return 0;
 }
 
@@ -6321,8 +6328,14 @@ static void BossGanon_Draw_Impl(Actor* thisx, PlayState* play) {
                                   &this->actor);
     }
 
+    // oot-z: Zwei, on Ganondorf's skeleton (which ran, undrawn, above); none of Ganondorf's own props on him
+    u8 zweiRig = (this == sPlayerGanondorf) && ZweiRig_Active();
+    if (zweiRig && sGdfLimbWorldValid) {
+        ZweiRig_Draw(play, &this->actor, sGdfLimbWorld, this->playerFloorY, this->playerGrounded);
+    }
+
     // SoH: "Play as Ganondorf", sword stance
-    if (GDF_IS_PLAYER(this)) {
+    if (GDF_IS_PLAYER(this) && !zweiRig) {
         BossGanon_Player_DrawSword(this, play);
         BossGanon_Player_DrawWarlockFire(this, play);
         if (!BossGanon_Player_IsPhantom()) {
@@ -6332,6 +6345,8 @@ static void BossGanon_Draw_Impl(Actor* thisx, PlayState* play) {
                 BossGanon_Player_DrawPoeHood(play, sGdfLimbWorld);
             }
         }
+    }
+    if (GDF_IS_PLAYER(this)) {
         // His lowest point, for the ground offset
         sGdfMeshLowValid = sGdfMeshLowYNext < 1.0e8f;
         if (sGdfMeshLowValid) {
@@ -9478,6 +9493,8 @@ static void BossGanon_Player_ChainJingle(BossGanon* this, f32 speed) {
     Audio_PlaySfxGeneral(NA_SE_EV_CHAIN_KEY_UNLOCK, &this->actor.projectedPos, 4, &sFreq, &sVol, &sReverb);
 }
 
+static void BossGanon_Player_ZweiWalk(BossGanon* this, PlayState* play, f32 speed);
+
 static void BossGanon_Player_UpdateWalk(BossGanon* this, PlayState* play) {
     Player* player = GET_PLAYER(play);
     // Walking about on his own in a cutscene: his own speed, not Link's
@@ -9588,6 +9605,12 @@ static void BossGanon_Player_UpdateWalk(BossGanon* this, PlayState* play) {
         }
     }
 
+    // oot-z: Zwei walks and runs from his own pose, upright (see BossGanon_Player_ZweiWalk)
+    if ((this == sPlayerGanondorf) && ZweiRig_Active()) {
+        BossGanon_Player_ZweiWalk(this, play, speed);
+        sGdfCapeRunLift = 0.0f;
+        return;
+    }
     BossGanon_Player_ApplyWalk(this);
     BossGanon_Player_ApplyMixamoWalk(this, play, speed);
     // Running (the stick pushed far): his torso leans into it, more the faster he goes (up to 11 degrees). Upright,
@@ -14784,6 +14807,249 @@ static void BossGanon_Player_ApplyClip(BossGanon* this, const Vec3s (*clip)[13],
         BossGanon_Pg_Mul(upper, fore, local, true);
         BossGanon_Pg_ToRot(local, &joints[1 + sArms[side][2]]);
     }
+}
+
+// ---- oot-z: Zwei's walk and run ----
+// The same Mixamo clips as Ganondorf's (Walking, and Running for the run and sprint), on Zwei's skeleton. Their
+// pelvis, chest and head are Ganondorf's posture in the world, and Zwei is bound to his skeleton in Zwei's own pose,
+// so as they were they leaned Zwei back, chin up: here they're turns from their own average over the cycle, put on
+// Zwei's upright posture (the run leaning him 12 degrees into it). Legs and arms as the clips' bone directions. Under
+// it all his own idle, not Ganondorf's (which stretched his arms out). Checked offline (gdfview gclip.py, gwalk.py).
+static void BossGanon_Player_ZMul(const GdfMat3 a, const GdfMat3 b, GdfMat3 out) { // a b
+    BossGanon_Pg_Mul(a, b, out, false);
+}
+static void BossGanon_Player_ZMulBT(const GdfMat3 a, const GdfMat3 b, GdfMat3 out) { // a b^T
+    GdfMat3 bt;
+    s32 r;
+    s32 c;
+
+    for (r = 0; r < 3; r++) {
+        for (c = 0; c < 3; c++) {
+            bt[r][c] = b[c][r];
+        }
+    }
+    BossGanon_Pg_Mul(a, bt, out, false);
+}
+static void BossGanon_Player_ZLoad(const f32* src, GdfMat3 out) {
+    s32 i;
+
+    for (i = 0; i < 9; i++) {
+        out[i / 3][i % 3] = src[i];
+    }
+}
+static void BossGanon_Player_ZLean(f32 deg, GdfMat3 out) { // forward, about his left-right axis
+    f32 a = deg * (f32)(M_PI / 180.0);
+
+    memset(out, 0, sizeof(GdfMat3));
+    out[0][0] = 1.0f;
+    out[1][1] = cosf(a);
+    out[1][2] = -sinf(a);
+    out[2][1] = sinf(a);
+    out[2][2] = cosf(a);
+}
+
+static void BossGanon_Player_ZweiClip(BossGanon* this, const Vec3s (*clip)[13], s32 count, f32 frame, f32 weight,
+                                      const f32* mean, f32 leanDeg) {
+    static const s8 sLegs[2][4] = { { 19, 20, 21, 0 }, { 22, 23, 24, 2 } };
+    static const s8 sArms[2][4] = { { 2, 3, 4, 4 }, { 6, 7, 8, 6 } };
+    Vec3s* joints = this->skelAnime.jointTable;
+    const s16* own = ZweiRig_OwnJoints();
+    GdfMat3 root, tmp, tmp2, cur, target, pelvis, chest, head, local, mp, mc, mh, lean, pelvis0, chest0, headOnChest0;
+    GdfMat3 cp, cch, chd;
+    Vec3s o;
+    f32 dir[3];
+    f32 w;
+    s32 a;
+    s32 b;
+    s32 side;
+
+    if (weight <= 0.0f) {
+        return;
+    }
+    weight = MIN(weight, 1.0f);
+    frame = fmodf(frame, (f32)count);
+    if (frame < 0.0f) {
+        frame += count;
+    }
+    a = (s32)frame;
+    w = frame - a;
+    b = (a + 1) % count;
+    BossGanon_Player_ZLoad(&mean[0], mp);
+    BossGanon_Player_ZLoad(&mean[9], mc);
+    BossGanon_Player_ZLoad(&mean[18], mh);
+
+    BossGanon_Pg_FromRot(&joints[1 + 0], root);
+    o.x = own[(1 + 18) * 3 + 0], o.y = own[(1 + 18) * 3 + 1], o.z = own[(1 + 18) * 3 + 2];
+    BossGanon_Pg_FromRot(&o, tmp);
+    BossGanon_Player_ZMul(root, tmp, pelvis0);
+    o.x = own[(1 + 1) * 3 + 0], o.y = own[(1 + 1) * 3 + 1], o.z = own[(1 + 1) * 3 + 2];
+    BossGanon_Pg_FromRot(&o, tmp);
+    BossGanon_Player_ZMul(root, tmp, chest0);
+    o.x = own[(1 + 10) * 3 + 0], o.y = own[(1 + 10) * 3 + 1], o.z = own[(1 + 10) * 3 + 2];
+    BossGanon_Pg_FromRot(&o, headOnChest0);
+    BossGanon_Player_ClipRot(clip, a, b, w, 0, cp);
+    BossGanon_Player_ClipRot(clip, a, b, w, 1, cch);
+    BossGanon_Player_ClipRot(clip, a, b, w, 2, chd);
+
+    // Pelvis: lean(0.4) (clip turn from its mean) his own pelvis
+    BossGanon_Player_ZMulBT(cp, mp, tmp);
+    BossGanon_Player_ZMul(tmp, pelvis0, tmp2);
+    BossGanon_Player_ZLean(leanDeg * 0.4f, lean);
+    BossGanon_Player_ZMul(lean, tmp2, target);
+    BossGanon_Pg_FromRot(&joints[1 + 18], tmp);
+    BossGanon_Player_ZMul(root, tmp, cur);
+    BossGanon_Player_BlendRot(cur, target, weight, pelvis);
+    BossGanon_Pg_Mul(root, pelvis, local, true);
+    BossGanon_Pg_ToRot(local, &joints[1 + 18]);
+
+    // Chest: lean (clip turn from its mean) his own chest
+    BossGanon_Player_ZMulBT(cch, mc, tmp);
+    BossGanon_Player_ZMul(tmp, chest0, tmp2);
+    BossGanon_Player_ZLean(leanDeg, lean);
+    BossGanon_Player_ZMul(lean, tmp2, target);
+    BossGanon_Pg_FromRot(&joints[1 + 1], tmp);
+    BossGanon_Player_ZMul(root, tmp, cur);
+    BossGanon_Player_BlendRot(cur, target, weight, chest);
+    BossGanon_Pg_Mul(root, chest, local, true);
+    BossGanon_Pg_ToRot(local, &joints[1 + 1]);
+
+    // Head: his own head on the chest, turned as the clip's turns on its chest from their mean
+    BossGanon_Pg_Mul(cch, chd, tmp, true);   // cch^T chd
+    BossGanon_Pg_Mul(mh, tmp, tmp2, true);   // mh^T (cch^T chd)
+    BossGanon_Player_ZMul(headOnChest0, tmp2, tmp);
+    BossGanon_Player_ZMul(chest, tmp, target);
+    BossGanon_Pg_FromRot(&joints[1 + 10], tmp);
+    BossGanon_Player_ZMul(chest, tmp, cur);
+    BossGanon_Player_BlendRot(cur, target, weight, head);
+    BossGanon_Pg_Mul(chest, head, local, true);
+    BossGanon_Pg_ToRot(local, &joints[1 + 10]);
+
+    for (side = 0; side < 2; side++) {
+        GdfMat3 thigh;
+        GdfMat3 shin;
+
+        BossGanon_Pg_FromRot(&joints[1 + sLegs[side][0]], tmp);
+        BossGanon_Pg_Mul(pelvis, tmp, thigh, false);
+        BossGanon_Player_ClipDir(clip, a, b, w, sLegs[side][3], dir);
+        BossGanon_Player_SwingBoneToward(thigh, dir, weight);
+        BossGanon_Pg_FromRot(&joints[1 + sLegs[side][1]], tmp);
+        BossGanon_Pg_Mul(thigh, tmp, shin, false);
+        BossGanon_Player_ClipDir(clip, a, b, w, sLegs[side][3] + 1, dir);
+        BossGanon_Player_SwingBoneToward(shin, dir, weight);
+        BossGanon_Pg_Mul(pelvis, thigh, local, true);
+        BossGanon_Pg_ToRot(local, &joints[1 + sLegs[side][0]]);
+        BossGanon_Pg_Mul(thigh, shin, local, true);
+        BossGanon_Pg_ToRot(local, &joints[1 + sLegs[side][1]]);
+    }
+    for (side = 0; side < 2; side++) {
+        GdfMat3 shoulder;
+        GdfMat3 upper;
+        GdfMat3 fore;
+
+        BossGanon_Pg_FromRot(&joints[1 + sArms[side][0]], tmp);
+        BossGanon_Pg_Mul(chest, tmp, shoulder, false);
+        BossGanon_Pg_FromRot(&joints[1 + sArms[side][1]], tmp);
+        BossGanon_Pg_Mul(shoulder, tmp, upper, false);
+        BossGanon_Player_ClipDir(clip, a, b, w, sArms[side][3], dir);
+        BossGanon_Player_SwingBoneToward(upper, dir, weight);
+        BossGanon_Pg_FromRot(&joints[1 + sArms[side][2]], tmp);
+        BossGanon_Pg_Mul(upper, tmp, fore, false);
+        BossGanon_Player_ClipDir(clip, a, b, w, sArms[side][3] + 1, dir);
+        BossGanon_Player_SwingBoneToward(fore, dir, weight);
+        if ((clip[a][11 + side].x != 0) || (clip[a][11 + side].y != 0) || (clip[a][11 + side].z != 0)) {
+            BossGanon_Player_ClipDir(clip, a, b, w, 11 + side, dir);
+            BossGanon_Player_RollBoneToward(fore, sGdfHandBack[side], dir, weight);
+        }
+        BossGanon_Pg_Mul(shoulder, upper, local, true);
+        BossGanon_Pg_ToRot(local, &joints[1 + sArms[side][1]]);
+        BossGanon_Pg_Mul(upper, fore, local, true);
+        BossGanon_Pg_ToRot(local, &joints[1 + sArms[side][2]]);
+    }
+}
+
+// His feet pointed where he walks (toes forward, 10 degrees out), by how much he's walking
+static void BossGanon_Player_ZweiFeet(BossGanon* this, f32 weight) {
+    static const s8 sChains[2][5] = { { 0, 18, 19, 20, 21 }, { 0, 18, 22, 23, 24 } };
+    Vec3s* joints = this->skelAnime.jointTable;
+    s32 leg;
+    s32 k;
+
+    if (weight <= 0.0f) {
+        return;
+    }
+    for (leg = 0; leg < 2; leg++) {
+        GdfMat3 parent;
+        GdfMat3 m;
+        GdfMat3 foot;
+        GdfMat3 turn;
+        const f32* toe = ZweiRig_ToeDir(leg);
+        f32 t[3];
+        f32 have;
+        f32 want = ((leg == 0) ? 10.0f : -10.0f) * (f32)(M_PI / 180.0);
+        f32 ang;
+        f32 c;
+        f32 s;
+
+        BossGanon_Pg_FromRot(&joints[1 + sChains[leg][0]], parent);
+        for (k = 1; k < 4; k++) {
+            GdfMat3 next;
+
+            BossGanon_Pg_FromRot(&joints[1 + sChains[leg][k]], m);
+            BossGanon_Pg_Mul(parent, m, next, false);
+            memcpy(parent, next, sizeof(GdfMat3));
+        }
+        BossGanon_Pg_FromRot(&joints[1 + sChains[leg][4]], m);
+        BossGanon_Pg_Mul(parent, m, foot, false);
+        for (k = 0; k < 3; k++) {
+            t[k] = foot[k][0] * toe[0] + foot[k][1] * toe[1] + foot[k][2] * toe[2];
+        }
+        have = atan2f(t[0], t[2]);
+        ang = want - have;
+        while (ang > (f32)M_PI) {
+            ang -= 2.0f * (f32)M_PI;
+        }
+        while (ang < -(f32)M_PI) {
+            ang += 2.0f * (f32)M_PI;
+        }
+        ang *= weight;
+        c = cosf(ang);
+        s = sinf(ang);
+        memset(turn, 0, sizeof(turn));
+        turn[0][0] = c;
+        turn[0][2] = s;
+        turn[1][1] = 1.0f;
+        turn[2][0] = -s;
+        turn[2][2] = c;
+        BossGanon_Pg_Mul(turn, foot, m, false);
+        BossGanon_Pg_Mul(parent, m, foot, true);
+        BossGanon_Pg_ToRot(foot, &joints[1 + sChains[leg][4]]);
+    }
+}
+
+static void BossGanon_Player_ZweiWalk(BossGanon* this, PlayState* play, f32 speed) {
+    Vec3s* joints = this->skelAnime.jointTable;
+    const s16* own = ZweiRig_OwnJoints();
+    f32 phase = (this->playerWalkFrame - 1.0f) / GDF_WALK_CYCLE_FRAMES; // (his right heel lands at walk frame 1)
+    f32 pace = 1.0f - CLAMP((speed - GDF_MWALK_FULL_SPEED) / (GDF_MWALK_GONE_SPEED - GDF_MWALK_FULL_SPEED), 0.0f, 1.0f);
+    f32 walk = this->playerWalkWeight * (1.0f - this->playerSprintWeight) * pace;
+    f32 run = this->playerWalkWeight *
+              (((pace < 1.0f) ? (1.0f - this->playerSprintWeight) : 0.0f) + this->playerSprintWeight);
+    s32 i;
+
+    (void)play;
+    phase -= floorf(phase);
+    // His own idle under it all (the root's place is the mode's: it keeps him on the ground)
+    for (i = 1; i <= GDF_LIMB_COUNT_PLAYER; i++) {
+        joints[i].x = own[i * 3 + 0];
+        joints[i].y = own[i * 3 + 1];
+        joints[i].z = own[i * 3 + 2];
+    }
+    BossGanon_Player_ZweiClip(this, sGdfClipSprint, ARRAY_COUNT(sGdfClipSprint),
+                              17.0f + phase * ARRAY_COUNT(sGdfClipSprint), run, ZweiRig_ClipMean(1),
+                              GdfTune("zwei.rig.run_lean", 12.0f));
+    BossGanon_Player_ZweiClip(this, sGdfClipWalk, ARRAY_COUNT(sGdfClipWalk), 31.0f + phase * ARRAY_COUNT(sGdfClipWalk),
+                              walk, ZweiRig_ClipMean(0), 0.0f);
+    BossGanon_Player_ZweiFeet(this, this->playerWalkWeight);
 }
 
 // The attack's frame to the clip's, through the keys

@@ -33,6 +33,19 @@ s32 Zwei_GetCigaretteTip(Vec3f* out);
 // A pistol's muzzle as drawn this frame (0 left, 1 right; false: not in his hands)
 s32 Zwei_GetMuzzle(s32 hand, Vec3f* out);
 
+// ZweiRig.cpp: Zwei on Ganondorf's skeleton (Ganondorf's mode underneath, his model and cape not drawn)
+s32 ZweiRig_Active(void);
+// BossGanon_OverrideLimbDraw: his own bone lengths
+void ZweiRig_LimbPos(s32 limbIndex, Vec3f* pos);
+// After Ganondorf's skeleton has run (not drawn): Zwei, on its limbs (sGdfLimbWorld)
+void ZweiRig_Draw(PlayState* play, Actor* actor, MtxF* limbWorld, f32 floorY, s32 grounded);
+void ZweiRig_Reset(void);
+// For BossGanon_Player_ZweiWalk: his own idle (26 x 3, root translation first), the clips' average turns (pelvis,
+// chest, head on chest: 3 x 3 x 3), his toes' direction in each foot's space
+const s16* ZweiRig_OwnJoints(void);
+const f32* ZweiRig_ClipMean(s32 sprint);
+const f32* ZweiRig_ToeDir(s32 right);
+
 // ZweiAudio.cpp: his own sounds (zwei_sounds/: "gunshot" plays gunshot_1, gunshot_2... at random). False: no file
 s32 ZweiAudio_Has(const char* name);
 s32 ZweiAudio_Play(const char* name, f32 vol);

@@ -5,6 +5,7 @@
  */
 
 #include "z_en_ganon_mant.h"
+#include "soh/Enhancements/ExtraModes/ZweiMode.h" // oot-z: Zwei wears his own coat
 #include <string.h>
 #include "overlays/actors/ovl_Boss_Ganon/z_boss_ganon.h"
 #include "soh/OTRGlobals.h"
@@ -2241,6 +2242,10 @@ void EnGanonMant_Draw(Actor* thisx, PlayState* play) {
 
     if (this->isLinked) {
         return; // (sewn onto another cloth, which simulates and draws it)
+    }
+    // oot-z: Zwei on Ganondorf's skeleton: his own coat is his cape (ZweiRig.cpp), Ganondorf's isn't drawn
+    if (!this->isLinkCape && !this->isHeroCape && ZweiRig_Active()) {
+        return;
     }
 
     if (this->isLinkCape && !LinkGanonCape_PrepareDraw(this, play)) {

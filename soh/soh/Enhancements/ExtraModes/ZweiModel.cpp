@@ -484,7 +484,7 @@ static void DrawZwei(PlayState* play, Player* p) {
 namespace {
 
 bool ModelOn(Player* p) {
-    return Zwei_Active() && (gPlayState != nullptr) && (p == GET_PLAYER(gPlayState)) &&
+    return Zwei_Active() && !ZweiRig_Active() && (gPlayState != nullptr) && (p == GET_PLAYER(gPlayState)) &&
            (GdfTune("zwei.model", 1.0f) != 0.0f);
 }
 
