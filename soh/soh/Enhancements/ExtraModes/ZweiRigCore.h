@@ -37,9 +37,10 @@ struct Tables {
     const float* toeDir;               // (left foot, right foot: his toes in each foot's own space)
     float restHeight;                  // (his height at Ganondorf's size)
     float zu;                          // (world units at Ganondorf's size a unit of Zwei's model)
-    // probe points for his props (see Probe): cigarette (mouth, tip); hands (wrist, fingertips); holsters (top,
+    // probe points for his props (see Probe): his mouth (cigA) and points 0.01 of his model along his head's x, y
+    // and z from it (cigX, cigY, cigB); hands (wrist, fingertips); holsters (top,
     // bottom, a point ahead of the top)
-    int cigA, cigB, lWr, lTip, rWr, rTip, lHolA, lHolB, lHolF, rHolA, rHolB, rHolF;
+    int cigA, cigB, cigX, cigY, lWr, lTip, rWr, rTip, lHolA, lHolB, lHolF, rHolA, rHolB, rHolF;
 };
 // A probe point (a point of his model carried by a limb) in the world
 void Probe(const Mat* limb, int probe, float out[3]);

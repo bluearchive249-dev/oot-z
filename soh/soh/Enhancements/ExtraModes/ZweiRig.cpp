@@ -226,8 +226,19 @@ extern "C" void ZweiRig_Draw(PlayState* play, Actor* actor, MtxF* limbWorld, f32
         if (GdfTune("zwei.cigarette", 1.0f) != 0.0f) {
             static const u8 sPaper[3] = { 235, 232, 225 };
             static const u8 sEmber[3] = { 255, 110, 30 };
-            Vec3f a = ProbeAt(M, t.cigA), b = ProbeAt(M, t.cigB);
-            AddBox(a, b, 0.007f * t.zu, sPaper, sEmber);
+            // (in his head's own frame, in units of his model: where it sits in his mouth, where its tip is, how thick.
+            //  The first was three times too thick and up at his nose, the user, 10 Dec)
+            Vec3f o = ProbeAt(M, t.cigA);
+            Vec3f ax = VMul(VSub(ProbeAt(M, t.cigX), o), 100.0f);
+            Vec3f ay = VMul(VSub(ProbeAt(M, t.cigY), o), 100.0f);
+            Vec3f az = VMul(VSub(ProbeAt(M, t.cigB), o), 100.0f);
+            auto H = [&](f32 x, f32 y, f32 z) { return VAdd(o, VAdd(VMul(ax, x), VAdd(VMul(ay, y), VMul(az, z)))); };
+            Vec3f a = H(GdfTuneAt("zwei.rig.cig_at", 0, -0.014f), GdfTuneAt("zwei.rig.cig_at", 1, 0.0f),
+                        GdfTuneAt("zwei.rig.cig_at", 2, 0.0f));
+            Vec3f b = VAdd(a, VSub(H(GdfTuneAt("zwei.rig.cig_dir", 0, -0.010f), GdfTuneAt("zwei.rig.cig_dir", 1, -0.008f),
+                                     GdfTuneAt("zwei.rig.cig_dir", 2, 0.040f)),
+                                   o));
+            AddBox(a, b, GdfTune("zwei.rig.cig_width", 0.0028f) * t.zu, sPaper, sEmber);
             sCigTip = b;
         }
     }

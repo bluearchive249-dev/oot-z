@@ -243,7 +243,7 @@ const Tables& GetTables() {
     static const Tables t = { kFaces,        kFaceRGB,     kFaceTextured,     kCornerUV,  kAtlas,
                               kAtlasRGBA32,  kLimbPos,     kLimbPosSet,       kOwnJoints, kMean_Walk,
                               kMean_Sprint, kToeDir,   kRestHeight,
-                              kZU,           kProbe_cigA,  kProbe_cigB,       kProbe_lWr, kProbe_lTip,
+                              kZU,           kProbe_cigA,  kProbe_cigB,       kProbe_cigX, kProbe_cigY, kProbe_lWr, kProbe_lTip,
                               kProbe_rWr,    kProbe_rTip,  kProbe_lHolA,      kProbe_lHolB, kProbe_lHolF,
                               kProbe_rHolA,  kProbe_rHolB, kProbe_rHolF };
     return t;
