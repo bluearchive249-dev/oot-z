@@ -208,6 +208,8 @@ Body Torso(const Mat* limb) {
 }
 
 constexpr double kTentWide = 0.06;
+constexpr double kHangLo = 0.0; // (upper arm straight out: none)
+constexpr double kHangHi = 0.35;
 constexpr int kTentRounds = 6;
 constexpr double kTentKeep = 0.7;
 constexpr double kMaxLift = 0.04;
@@ -492,6 +494,16 @@ void Deform(const Mat* limb, float yawF, float (*out)[3]) {
         Reps();
         std::vector<double> need(kGroups, 0.0);
         std::vector<V> rdir(kGroups);
+        // (only an arm hanging down goes under the coat: one raised to punch or aim takes its sleeve with it and the
+        //  coat's body stays down; pushed out over a raised arm, his coat's side went up like a wing and seemed to
+        //  throw the hook itself)
+        double hangW[2];
+        for (int side = 0; side < 2; side++) {
+            V ua = armNoGap[side * 4].a, ub = armNoGap[side * 4].b;
+            double hang = -Dot(ub - ua, body.up) / (Len(ub - ua) + 1e-9);
+            double x = Clamp((hang - kHangLo) / (kHangHi - kHangLo), 0, 1);
+            hangW[side] = x * x * (3 - 2 * x);
+        }
         for (int g = 0; g < kGroups; g++) {
             V rel = G_[g] - body.a0;
             double h = Dot(rel, body.up);
@@ -499,7 +511,7 @@ void Deform(const Mat* limb, float yawF, float (*out)[3]) {
             double rho = Len(radv) + 1e-9;
             rdir[g] = radv * (1.0 / rho);
             for (int ci = 0; ci < kArmCaps; ci++) {
-                if (ci % 4 == 0) {
+                if ((ci % 4 == 0) || (hangW[ci / 4] <= 0)) {
                     continue; // (his upper arms carry the coat's arms themselves)
                 }
                 double r = armNoGap[ci].r + kGap;
@@ -518,7 +530,7 @@ void Deform(const Mat* limb, float yawF, float (*out)[3]) {
                     }
                     double fall = Clamp((wide - off) / (wide - r), 0, 1);
                     double reach = along + r * fall;
-                    double sf = (reach - rho) * (fall * 1.5 < 1 ? fall * 1.5 : 1.0) - kAllowOut[g];
+                    double sf = (reach - rho) * (fall * 1.5 < 1 ? fall * 1.5 : 1.0) * hangW[ci / 4] - kAllowOut[g];
                     if (sf > need[g]) {
                         need[g] = sf;
                     }
