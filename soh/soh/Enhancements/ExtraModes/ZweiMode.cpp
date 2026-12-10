@@ -1908,5 +1908,6 @@ extern "C" f32 Zwei_RunSpeedFactor(Player* player) {
     if (!Zwei_Active() || (gPlayState == nullptr) || (player != GET_PLAYER(gPlayState))) {
         return 1.0f;
     }
-    return GdfTune("zwei.run_speed", 1.35f);
+    // (on his new body: 1.75x Link, a touch under the 2x he had when Ganondorf's 1.5 stacked on his old 1.35)
+    return ZweiRig_Active() ? GdfTune("zwei.rig.run_speed", 1.75f) : GdfTune("zwei.run_speed", 1.35f);
 }

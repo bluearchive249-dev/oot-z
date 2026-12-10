@@ -41,6 +41,11 @@ inline V RotY(double a, V v) {
     return { c * v.x + s * v.z, v.y, -s * v.x + c * v.z };
 }
 
+std::vector<V>& SkinNow() {
+    static std::vector<V> sk(kCorners);
+    return sk;
+}
+
 // ---- His legs' girth: thighs and shins scaled out from each bone's own middle (across it, not along it)
 double sGirth = 1.0;
 bool IsLegLimb(int l) {
@@ -304,6 +309,20 @@ void ClothStep(const Mat* limb, float yawF, float billow, float phaseStep, float
     }
 }
 
+int ShellFaces() {
+    return kShellFaces;
+}
+int ShellFace(int i) {
+    return kShellFace[i];
+}
+void ShellTri(int i, float out[3][3]) {
+    const std::vector<V>& sk = SkinNow();
+    for (int k = 0; k < 3; k++) {
+        const V& p = sk[kShellFace[i] * 3 + k];
+        out[k][0] = (float)p.x, out[k][1] = (float)p.y, out[k][2] = (float)p.z;
+    }
+}
+
 void SetLegGirth(float g) {
     sGirth = g;
 }
@@ -348,7 +367,7 @@ void SetClothJoints(const float* p) {
 }
 
 void Deform(const Mat* limb, float yawF, float (*out)[3]) {
-    static std::vector<V> sk(kCorners);
+    std::vector<V>& sk = SkinNow();
     // ---- His skin: each corner carried by up to four limbs
     for (int c = 0; c < kCorners; c++) {
         V p = { 0, 0, 0 };

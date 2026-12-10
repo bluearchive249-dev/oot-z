@@ -24,6 +24,13 @@ void Deform(const Mat* limb, float yaw, float (*out)[3]);
 // How much thicker his thighs and shins are drawn than modelled (1: as modelled; the user found them spindly)
 void SetLegGirth(float g);
 
+// The coat's yoke left on his body (his model has nothing under the coat's upper back): how many faces, which coat
+// face each copies (for its colour), and where its corners are this frame (his skin alone, as the coat sits at rest;
+// after Deform)
+int ShellFaces();
+int ShellFace(int i);
+void ShellTri(int i, float out[3][3]);
+
 // The baked tables the game side draws and poses him with
 struct Tables {
     int faces;

@@ -875,7 +875,9 @@ extern "C" f32 PlayAsGanondorf_GetRunSpeedFactor(PlayState* play, Player* player
     if (!ShouldHideLink(play, player)) {
         return 1.0f;
     }
-    return CVarGetFloat(CVAR_PLAY_AS_GDF("RunSpeed"), 1.5f) *
+    // (oot-z: under Zwei, his own run speed stands in for Ganondorf's, not on top of it: stacked, he ran at twice
+    //  Link's speed, "TOO FUCKING FAST")
+    return (ZweiRig_Active() ? 1.0f : CVarGetFloat(CVAR_PLAY_AS_GDF("RunSpeed"), 1.5f)) *
            (sSprinting ? CVarGetFloat(CVAR_PLAY_AS_GDF("SprintSpeed"), 1.5f) : 1.0f);
 }
 

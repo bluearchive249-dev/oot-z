@@ -214,6 +214,20 @@ extern "C" void ZweiRig_Draw(PlayState* play, Actor* actor, MtxF* limbWorld, f32
     // (his height at Ganondorf's scale was measured at 0.01: if the mode sizes Ganondorf, the same height still)
     // ---- His props: the pistols (in his hands while they're out, else at his hips) and the cigarette
     sProps.clear();
+    // (the coat's yoke left on his body, a shade darker: with the coat flown off his back there was nothing there)
+    {
+        f32 dark = GdfTune("zwei.rig.yoke_dark", 0.8f);
+        for (int i = 0; i < ZweiRig::ShellFaces(); i++) {
+            float tri[3][3];
+            Prop pr;
+            ZweiRig::ShellTri(i, tri);
+            for (int c = 0; c < 3; c++) {
+                pr.p[c] = { tri[c][0], tri[c][1], tri[c][2] };
+                pr.rgb[c] = (u8)CLAMP(t.faceRGB[ZweiRig::ShellFace(i) * 3 + c] * dark, 0.0f, 255.0f);
+            }
+            sProps.push_back(pr);
+        }
+    }
     {
         f32 size = GdfTune("zwei.model.gun_size", 0.13f) * t.zu;
         bool out = Zwei_GunsOut();
