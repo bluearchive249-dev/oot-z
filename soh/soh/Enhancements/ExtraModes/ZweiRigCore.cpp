@@ -31,7 +31,7 @@ inline V Xf(const Mat& m, const float* p) {
              m.m[1][0] * p[0] + m.m[1][1] * p[1] + m.m[1][2] * p[2] + m.m[1][3],
              m.m[2][0] * p[0] + m.m[2][1] * p[1] + m.m[2][2] * p[2] + m.m[2][3] };
 }
-inline V Probe(const Mat* limb, int i) {
+inline V ProbeV(const Mat* limb, int i) {
     return Xf(limb[kProbeLimb[i]], &kProbeLoc[i * 3]);
 }
 // roty(a) @ v (the offline renders' turn about the vertical: +z towards +x)
@@ -52,14 +52,14 @@ struct Cap {
 
 void ClothCaps(const Mat* limb, Cap* out) {
     for (int c = 0; c < kClothCaps; c++) {
-        V a = Probe(limb, kClothCapProbe[c * 2]);
-        V b = kClothCapPoint[c] ? a + V{ 0.001, 0.001, 0.001 } : Probe(limb, kClothCapProbe[c * 2 + 1]);
+        V a = ProbeV(limb, kClothCapProbe[c * 2]);
+        V b = kClothCapPoint[c] ? a + V{ 0.001, 0.001, 0.001 } : ProbeV(limb, kClothCapProbe[c * 2 + 1]);
         out[c] = { a, b, kClothCapR[c] };
     }
 }
 
 void Roots(const Mat* limb, double yaw, V* roots) {
-    V c = Probe(limb, kProbe_ring);
+    V c = ProbeV(limb, kProbe_ring);
     V fwd = RotY(yaw, { 0, 0, 1 });
     V right = RotY(yaw, { 1, 0, 0 });
     for (int s = 0; s < kStrands; s++) {
@@ -91,8 +91,8 @@ struct ArmCap {
 };
 void ArmCaps(const Mat* limb, bool gap, ArmCap* out) {
     for (int c = 0; c < kArmCaps; c++) {
-        V a = Probe(limb, kArmCapProbe[c * 2]);
-        V b = kArmCapPoint[c] ? a + V{ 0.001, 0.001, 0.001 } : Probe(limb, kArmCapProbe[c * 2 + 1]);
+        V a = ProbeV(limb, kArmCapProbe[c * 2]);
+        V b = kArmCapPoint[c] ? a + V{ 0.001, 0.001, 0.001 } : ProbeV(limb, kArmCapProbe[c * 2 + 1]);
         out[c] = { a, b, kArmCapR[c] + (gap ? kGap : 0.0) };
     }
 }
@@ -136,10 +136,10 @@ struct Body {
 };
 Body Torso(const Mat* limb) {
     Body t;
-    V a = Probe(limb, kProbe_axisA), b = Probe(limb, kProbe_axisB);
+    V a = ProbeV(limb, kProbe_axisA), b = ProbeV(limb, kProbe_axisB);
     t.a0 = a;
     t.up = (b - a) * (1.0 / Len(b - a));
-    V f = Probe(limb, kProbe_fwdA) - Probe(limb, kProbe_fwdB);
+    V f = ProbeV(limb, kProbe_fwdA) - ProbeV(limb, kProbe_fwdB);
     t.fwd = f * (1.0 / Len(f));
     return t;
 }
@@ -242,8 +242,18 @@ void ClothStep(const Mat* limb, float yawF, float billow, float phaseStep, float
 const Tables& GetTables() {
     static const Tables t = { kFaces,        kFaceRGB,     kFaceTextured,     kCornerUV,  kAtlas,
                               kAtlasRGBA32,  kLimbPos,     kLimbPosSet,       kOwnJoints, kMean_Walk,
-                              kMean_Sprint, kToeDir,   kRestHeight };
+                              kMean_Sprint, kToeDir,   kRestHeight,
+                              kZU,           kProbe_cigA,  kProbe_cigB,       kProbe_lWr, kProbe_lTip,
+                              kProbe_rWr,    kProbe_rTip,  kProbe_lHolA,      kProbe_lHolB, kProbe_lHolF,
+                              kProbe_rHolA,  kProbe_rHolB, kProbe_rHolF };
     return t;
+}
+
+void Probe(const Mat* limb, int probe, float out[3]) {
+    V p = Xf(limb[kProbeLimb[probe]], &kProbeLoc[probe * 3]);
+    out[0] = (float)p.x;
+    out[1] = (float)p.y;
+    out[2] = (float)p.z;
 }
 
 const float* ClothJoints() {
@@ -312,7 +322,7 @@ void Deform(const Mat* limb, float yawF, float (*out)[3]) {
                 e.n++;
             }
         }
-        V axis = Probe(limb, kProbe_gapAxis);
+        V axis = ProbeV(limb, kProbe_gapAxis);
         for (int n = 0; n < kCoatCorners; n++) {
             V p = sk[corner[n]];
             const Acc& e = acc[Key(p)];

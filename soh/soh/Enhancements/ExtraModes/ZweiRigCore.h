@@ -36,7 +36,13 @@ struct Tables {
     const float* meanSprint;
     const float* toeDir;               // (left foot, right foot: his toes in each foot's own space)
     float restHeight;                  // (his height at Ganondorf's size)
+    float zu;                          // (world units at Ganondorf's size a unit of Zwei's model)
+    // probe points for his props (see Probe): cigarette (mouth, tip); hands (wrist, fingertips); holsters (top,
+    // bottom, a point ahead of the top)
+    int cigA, cigB, lWr, lTip, rWr, rTip, lHolA, lHolB, lHolF, rHolA, rHolB, rHolF;
 };
+// A probe point (a point of his model carried by a limb) in the world
+void Probe(const Mat* limb, int probe, float out[3]);
 const Tables& GetTables();
 
 // The cloth's joints (kStrands x kJoints x 3), for the check

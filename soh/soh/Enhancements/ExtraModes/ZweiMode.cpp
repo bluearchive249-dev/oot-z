@@ -1700,10 +1700,7 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
     if (!Zwei_Active() || (player != GET_PLAYER(play))) {
         return;
     }
-    // (on Ganondorf's skeleton, Ganondorf's own moves for now: Zwei's kicks and pistols come to it next)
-    if (ZweiRig_Active()) {
-        return;
-    }
+
     if (sZ.player != player) {
         ResetState();
         sZ.player = player;
@@ -1799,6 +1796,26 @@ extern "C" void Zwei_FilterInput(PlayState* play, Player* player, Input* input) 
         input->cur.button = input->press.button = input->rel.button = 0;
         input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
     }
+}
+
+// For his body on Ganondorf's skeleton (z_boss_ganon.c, BossGanon_Player_ZweiPose): the move under way (ZM_*, 0
+// none), how far into it, the frame its blow lands and its length
+extern "C" s32 Zwei_RigMove(f32* t, f32* hit, f32* len) {
+    if (!Zwei_Active() || (sZ.move == ZM_NONE)) {
+        return 0;
+    }
+    *t = (f32)sZ.t;
+    *hit = MoveTune(sZ.move, "hit", sMoves[sZ.move].hit);
+    *len = MoveTune(sZ.move, "len", sMoves[sZ.move].len);
+    return sZ.move;
+}
+// In the air on his own jumps (and how fast he's rising: up +, falling -); 2: a flip
+extern "C" s32 Zwei_RigAir(f32* vy) {
+    if (!Zwei_Active() || !sZ.air) {
+        return 0;
+    }
+    *vy = sZ.vy;
+    return sZ.flip ? 2 : 1;
 }
 
 extern "C" s32 Zwei_GunsOut(void) {

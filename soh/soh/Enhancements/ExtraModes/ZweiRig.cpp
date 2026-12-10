@@ -20,6 +20,13 @@ extern "C" {
 extern PlayState* gPlayState;
 }
 
+struct ZweiGunTri {
+    u8 group;    // (0 steel, 1 grip)
+    f32 v[3][3]; // (gun units: the grip's middle at 0, x along the barrel, y up, z side; 1 = its length)
+    f32 n[3];
+};
+#include "ZweiGunData.inc"
+
 namespace {
 
 const ZweiRig::Tables& T() {
@@ -31,6 +38,88 @@ bool sClothOn = false;
 Vec3f sLastRing = { 0, 0, 0 };
 f32 sGround = 0.0f; // (how far he's lifted to stand on the floor: his legs aren't Ganondorf's length)
 std::vector<float> sOut;
+Vec3f sMuzzle[2];
+bool sMuzzleValid = false;
+Vec3f sCigTip;
+bool sCigValid = false;
+
+struct Prop {
+    Vec3f p[3]; // (in the skeleton's space, before he's set on the floor and shrunk)
+    u8 rgb[3];
+};
+std::vector<Prop> sProps;
+
+Vec3f V3(const float* f) {
+    return { f[0], f[1], f[2] };
+}
+Vec3f VSub(Vec3f a, Vec3f b) {
+    return { a.x - b.x, a.y - b.y, a.z - b.z };
+}
+Vec3f VAdd(Vec3f a, Vec3f b) {
+    return { a.x + b.x, a.y + b.y, a.z + b.z };
+}
+Vec3f VMul(Vec3f a, f32 k) {
+    return { a.x * k, a.y * k, a.z * k };
+}
+Vec3f VNorm(Vec3f a, Vec3f fallback) {
+    f32 l = sqrtf(SQ(a.x) + SQ(a.y) + SQ(a.z));
+    return (l > 0.0001f) ? VMul(a, 1.0f / l) : fallback;
+}
+Vec3f VCross(Vec3f a, Vec3f b) {
+    return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+Vec3f ProbeAt(const ZweiRig::Mat* M, int probe) {
+    float f[3];
+    ZweiRig::Probe(M, probe, f);
+    return V3(f);
+}
+
+// A pistol: its grip at `at`, barrel along x, up y (the gun's own model, both hands alike)
+void AddGun(Vec3f at, Vec3f x, Vec3f upHint, f32 size, Vec3f* muzzle) {
+    Vec3f y = VNorm(VSub(upHint, VMul(x, x.x * upHint.x + x.y * upHint.y + x.z * upHint.z)), { 0, 1, 0 });
+    Vec3f z = VCross(x, y);
+    auto G = [&](const f32* g) {
+        return VAdd(at, VAdd(VMul(x, g[0] * size), VAdd(VMul(y, g[1] * size), VMul(z, g[2] * size))));
+    };
+    for (const ZweiGunTri& t : kZweiGunTris) {
+        Prop pr;
+        for (int k = 0; k < 3; k++) {
+            pr.p[k] = G(t.v[k]);
+        }
+        for (int c = 0; c < 3; c++) {
+            u8 base = kZweiGunColors[t.group][c];
+            pr.rgb[c] = (t.group == 0) ? (u8)MIN(base * 3 / 2, 255) : base;
+        }
+        sProps.push_back(pr);
+    }
+    *muzzle = G(kZweiGunMuzzle);
+}
+
+// A little box from a to b (the cigarette)
+void AddBox(Vec3f a, Vec3f b, f32 w, const u8* rgb, const u8* tipRgb) {
+    Vec3f d = VNorm(VSub(b, a), { 0, 0, 1 });
+    Vec3f s1 = VNorm(VCross(d, { 0, 1, 0 }), { 1, 0, 0 });
+    Vec3f s2 = VCross(d, s1);
+    Vec3f c[2][4];
+    for (int e = 0; e < 2; e++) {
+        Vec3f o = e ? b : a;
+        c[e][0] = VAdd(o, VAdd(VMul(s1, w), VMul(s2, w)));
+        c[e][1] = VAdd(o, VAdd(VMul(s1, -w), VMul(s2, w)));
+        c[e][2] = VAdd(o, VAdd(VMul(s1, -w), VMul(s2, -w)));
+        c[e][3] = VAdd(o, VAdd(VMul(s1, w), VMul(s2, -w)));
+    }
+    for (int k = 0; k < 4; k++) {
+        int n = (k + 1) & 3;
+        Prop p1 = { { c[0][k], c[1][k], c[1][n] }, { rgb[0], rgb[1], rgb[2] } };
+        Prop p2 = { { c[0][k], c[1][n], c[0][n] }, { rgb[0], rgb[1], rgb[2] } };
+        sProps.push_back(p1);
+        sProps.push_back(p2);
+    }
+    Prop e1 = { { c[1][0], c[1][1], c[1][2] }, { tipRgb[0], tipRgb[1], tipRgb[2] } };
+    Prop e2 = { { c[1][0], c[1][2], c[1][3] }, { tipRgb[0], tipRgb[1], tipRgb[2] } };
+    sProps.push_back(e1);
+    sProps.push_back(e2);
+}
 
 ZweiRig::Mat ToMat(const MtxF& m) {
     ZweiRig::Mat o;
@@ -114,8 +203,42 @@ extern "C" void ZweiRig_Draw(PlayState* play, Actor* actor, MtxF* limbWorld, f32
         sGround = floorY - lowest;
     }
     // (his height at Ganondorf's scale was measured at 0.01: if the mode sizes Ganondorf, the same height still)
+    // ---- His props: the pistols (in his hands while they're out, else at his hips) and the cigarette
+    sProps.clear();
+    {
+        f32 size = GdfTune("zwei.model.gun_size", 0.13f) * t.zu;
+        bool out = Zwei_GunsOut();
+        for (int h = 0; h < 2; h++) {
+            if (out) {
+                Vec3f wr = ProbeAt(M, h ? t.rWr : t.lWr), tip = ProbeAt(M, h ? t.rTip : t.lTip);
+                Vec3f x = VNorm(VSub(tip, wr), { 0, 0, 1 });
+                AddGun(VAdd(wr, VMul(VSub(tip, wr), 0.45f)), x, { 0, 1, 0 }, size, &sMuzzle[h]);
+            } else {
+                Vec3f a = ProbeAt(M, h ? t.rHolA : t.lHolA), b = ProbeAt(M, h ? t.rHolB : t.lHolB);
+                Vec3f f = ProbeAt(M, h ? t.rHolF : t.lHolF);
+                AddGun(a, VNorm(VSub(b, a), { 0, -1, 0 }), VSub(f, a), size, &sMuzzle[h]);
+            }
+        }
+        if (GdfTune("zwei.cigarette", 1.0f) != 0.0f) {
+            static const u8 sPaper[3] = { 235, 232, 225 };
+            static const u8 sEmber[3] = { 255, 110, 30 };
+            Vec3f a = ProbeAt(M, t.cigA), b = ProbeAt(M, t.cigB);
+            AddBox(a, b, 0.007f * t.zu, sPaper, sEmber);
+            sCigTip = b;
+        }
+    }
+
     f32 k = GdfTune("zwei.rig.height", 67.0f) / (t.restHeight * MAX(actor->scale.y, 0.0001f) / 0.01f);
     Vec3f base = { actor->world.pos.x, lowest + sGround, actor->world.pos.z };
+
+    auto Final = [&](Vec3f p) {
+        return Vec3f{ base.x + (p.x - base.x) * k, base.y + (p.y + sGround - base.y) * k, base.z + (p.z - base.z) * k };
+    };
+    sMuzzle[0] = Final(sMuzzle[0]);
+    sMuzzle[1] = Final(sMuzzle[1]);
+    sMuzzleValid = Zwei_GunsOut();
+    sCigTip = Final(sCigTip);
+    sCigValid = GdfTune("zwei.cigarette", 1.0f) != 0.0f;
 
     // (lit as in the previews: a light over the camera's shoulder, both sides of a face alike)
     Vec3f f = { play->view.eye.x - play->view.lookAt.x, 0.0f, play->view.eye.z - play->view.lookAt.z };
@@ -233,14 +356,72 @@ extern "C" void ZweiRig_Draw(PlayState* play, Actor* actor, MtxF* limbWorld, f32
         }
         Flush();
     }
+    // (his props, lit the same)
+    if (!sProps.empty()) {
+        s32 np = (s32)sProps.size();
+        Vtx* pv = (Vtx*)Graph_Alloc(gfxCtx, sizeof(Vtx) * np * 3);
+        for (s32 i = 0; i < np; i++) {
+            const Prop& pr = sProps[i];
+            Vec3f q[3];
+            for (s32 c = 0; c < 3; c++) {
+                q[c] = { (pr.p[c].x - base.x) * k, (pr.p[c].y + sGround - base.y) * k, (pr.p[c].z - base.z) * k };
+            }
+            Vec3f nn = VCross(VSub(q[1], q[0]), VSub(q[2], q[0]));
+            f32 nl = sqrtf(SQ(nn.x) + SQ(nn.y) + SQ(nn.z)) + 1e-9f;
+            f32 shade = (0.55f + 0.45f * fabsf((nn.x * L.x + nn.y * L.y + nn.z * L.z) / nl)) * bright;
+            for (s32 c = 0; c < 3; c++) {
+                Vtx* v = &pv[i * 3 + c];
+                v->v.ob[0] = (s16)CLAMP(q[c].x * kRes, -32000.0f, 32000.0f);
+                v->v.ob[1] = (s16)CLAMP(q[c].y * kRes, -32000.0f, 32000.0f);
+                v->v.ob[2] = (s16)CLAMP(q[c].z * kRes, -32000.0f, 32000.0f);
+                v->v.flag = 0;
+                v->v.tc[0] = v->v.tc[1] = 0;
+                for (s32 ch = 0; ch < 3; ch++) {
+                    v->v.cn[ch] = (u8)CLAMP(pr.rgb[ch] * shade, 0.0f, 255.0f);
+                }
+                v->v.cn[3] = 255;
+            }
+        }
+        gDPPipeSync(POLY_OPA_DISP++);
+        gDPSetCombineMode(POLY_OPA_DISP++, G_CC_SHADE, G_CC_SHADE);
+        gSPTexture(POLY_OPA_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_OFF);
+        for (s32 start = 0; start < np; start += 10) {
+            s32 cnt = MIN(np - start, 10);
+            gSPVertex(POLY_OPA_DISP++, (uintptr_t)&pv[start * 3], cnt * 3, 0);
+            s32 i = 0;
+            for (; i + 1 < cnt; i += 2) {
+                gSP2Triangles(POLY_OPA_DISP++, i * 3, i * 3 + 1, i * 3 + 2, 0, i * 3 + 3, i * 3 + 4, i * 3 + 5, 0);
+            }
+            if (i < cnt) {
+                gSP1Triangle(POLY_OPA_DISP++, i * 3, i * 3 + 1, i * 3 + 2, 0);
+            }
+        }
+    }
     gDPPipeSync(POLY_OPA_DISP++);
     gSPTexture(POLY_OPA_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_OFF);
     gSPSetGeometryMode(POLY_OPA_DISP++, G_LIGHTING | G_CULL_BACK);
     CLOSE_DISPS(gfxCtx);
 }
 
+extern "C" s32 ZweiRig_GetMuzzle(s32 hand, Vec3f* out) {
+    if (!sMuzzleValid || (hand < 0) || (hand > 1)) {
+        return false;
+    }
+    *out = sMuzzle[hand];
+    return true;
+}
+extern "C" s32 ZweiRig_GetCigaretteTip(Vec3f* out) {
+    if (!sCigValid) {
+        return false;
+    }
+    *out = sCigTip;
+    return true;
+}
+
 // A new scene: the cloth hangs afresh
 extern "C" void ZweiRig_Reset(void) {
     sClothOn = false;
+    sMuzzleValid = false;
+    sCigValid = false;
     sGround = 0.0f;
 }

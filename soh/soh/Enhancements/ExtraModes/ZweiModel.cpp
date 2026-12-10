@@ -541,6 +541,9 @@ extern "C" void Zwei_PostLimbDraw(PlayState* play, Player* player, s32 limbIndex
 
 // The cigarette's tip, as drawn this frame (scaled as he is): where the smoke curls from
 extern "C" s32 Zwei_GetCigaretteTip(Vec3f* out) {
+    if (ZweiRig_Active()) {
+        return ZweiRig_GetCigaretteTip(out); // (on Ganondorf's skeleton: drawn by ZweiRig.cpp)
+    }
     if (!sCigTipValid || (gPlayState == nullptr)) {
         return false;
     }
@@ -553,6 +556,9 @@ extern "C" s32 Zwei_GetCigaretteTip(Vec3f* out) {
 
 // A pistol's muzzle as drawn this frame (0 left, 1 right; scaled as he is). False: not in his hands, or not drawn
 extern "C" s32 Zwei_GetMuzzle(s32 hand, Vec3f* out) {
+    if (ZweiRig_Active()) {
+        return ZweiRig_GetMuzzle(hand, out);
+    }
     if (!sMuzzleValid || (gPlayState == nullptr) || (hand < 0) || (hand > 1)) {
         return false;
     }

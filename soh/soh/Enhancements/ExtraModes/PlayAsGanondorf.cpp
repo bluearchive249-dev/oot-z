@@ -45,6 +45,7 @@ s32 GdfHero_GanondorfStunned(void);
 }
 
 #include "PlayAsGanondorf.h"
+#include "ZweiMode.h" // oot-z
 #include "GanondorfInvasion.h"
 #include "GanondorfTuning.h"
 #include "GanondorfLightArena.h"
@@ -762,6 +763,10 @@ extern "C" s32 PlayAsGanondorf_OrganButtonPressed(void) {
 extern "C" void PlayAsGanondorf_FilterInput(PlayState* play, Player* player, Input* input) {
     sSprinting = false;
     if (!ShouldHideLink(play, player)) {
+        return;
+    }
+    // oot-z: Zwei on Ganondorf's skeleton: his own moves are on Link's buttons (ZweiMode.cpp), not Ganondorf's
+    if (ZweiRig_Active()) {
         return;
     }
 

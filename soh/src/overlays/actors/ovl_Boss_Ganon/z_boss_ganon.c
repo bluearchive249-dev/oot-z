@@ -15049,7 +15049,165 @@ static void BossGanon_Player_ZweiWalk(BossGanon* this, PlayState* play, f32 spee
                               GdfTune("zwei.rig.run_lean", 12.0f));
     BossGanon_Player_ZweiClip(this, sGdfClipWalk, ARRAY_COUNT(sGdfClipWalk), 31.0f + phase * ARRAY_COUNT(sGdfClipWalk),
                               walk, ZweiRig_ClipMean(0), 0.0f);
+    // His attitude (the user: the plain clips looked gormless): head held steady, chin a touch down, no nodding with
+    // each step; arms swinging less, close in; chest up walking
+    {
+        f32 keep = walk * (1.0f - GdfTune("zwei.rig.walk_arms", 0.45f)) + run * (1.0f - GdfTune("zwei.rig.run_arms", 0.7f));
+        f32 headDown = walk * GdfTune("zwei.rig.walk_chin", 6.0f) + run * GdfTune("zwei.rig.run_chin", 4.0f);
+        f32 chestBack = walk * GdfTune("zwei.rig.walk_chest", 3.0f);
+        GdfMat3 a, b, c, l;
+        Vec3s o;
+        static const s8 sArmLimbs[4] = { 3, 4, 7, 8 };
+
+        for (i = 0; i < 4; i++) {
+            s32 lb = sArmLimbs[i];
+
+            o.x = own[(1 + lb) * 3 + 0], o.y = own[(1 + lb) * 3 + 1], o.z = own[(1 + lb) * 3 + 2];
+            BossGanon_Pg_FromRot(&o, a);
+            BossGanon_Pg_FromRot(&joints[1 + lb], b);
+            BossGanon_Player_BlendRot(a, b, 1.0f - keep, c);
+            BossGanon_Pg_ToRot(c, &joints[1 + lb]);
+        }
+        o.x = own[(1 + 10) * 3 + 0], o.y = own[(1 + 10) * 3 + 1], o.z = own[(1 + 10) * 3 + 2];
+        BossGanon_Pg_FromRot(&o, a);
+        BossGanon_Player_ZLean(headDown, l);
+        BossGanon_Player_ZMul(l, a, c);
+        BossGanon_Pg_ToRot(c, &joints[1 + 10]);
+        BossGanon_Pg_FromRot(&joints[1 + 1], a);
+        BossGanon_Player_ZLean(-chestBack, l);
+        BossGanon_Player_ZMul(l, a, c);
+        BossGanon_Pg_ToRot(c, &joints[1 + 1]);
+    }
     BossGanon_Player_ZweiFeet(this, this->playerWalkWeight);
+}
+
+// ---- oot-z: Zwei's moves on his body ----
+// (the fist clips and the stomp are further down)
+static const Vec3s sGdfClipFistJabCross[60][13];
+static const Vec3s sGdfClipFistHook[40][13];
+static const Vec3s sGdfClipFistUppercut[41][13];
+static const Vec3s sGdfClipStomp[57][13];
+// Each of his moves (ZweiMode.cpp, on Link's buttons) shown on Ganondorf's skeleton with the Ganondorf mod's own
+// Mixamo fighting clips (they read well on him: gdfview moveclips.py). As one-shot clips their pelvis, chest and head
+// are turns from the clip's first row, put on Zwei's own posture. Game frames to clip rows: from its first row to the
+// row where the blow lands (on the move's own hit frame), then on to its last.
+typedef struct {
+    const Vec3s (*clip)[13];
+    s16 count;
+    s16 r0, rHit, rEnd;
+} ZweiMoveClip;
+
+static void BossGanon_Player_ZweiFirstMeans(const Vec3s (*clip)[13], f32 out[27]) {
+    GdfMat3 mp, mc, h, mh;
+    s32 i;
+
+    BossGanon_Pg_FromRot((Vec3s*)&clip[0][8], mp);
+    BossGanon_Pg_FromRot((Vec3s*)&clip[0][9], mc);
+    BossGanon_Pg_FromRot((Vec3s*)&clip[0][10], h);
+    BossGanon_Pg_Mul(mc, h, mh, true);
+    for (i = 0; i < 9; i++) {
+        out[i] = mp[i / 3][i % 3];
+        out[9 + i] = mc[i / 3][i % 3];
+        out[18 + i] = mh[i / 3][i % 3];
+    }
+}
+
+static void BossGanon_Player_ZweiOneShot(BossGanon* this, const Vec3s (*clip)[13], s32 count, f32 row, f32 weight) {
+    f32 mean[27];
+
+    BossGanon_Player_ZweiFirstMeans(clip, mean);
+    row = CLAMP(row, 0.0f, count - 1.001f);
+    BossGanon_Player_ZweiClip(this, clip, count, row, weight, mean, 0.0f);
+}
+
+// His pistols up: both arms pointing ahead, a little apart
+static void BossGanon_Player_ZweiAim(BossGanon* this, f32 weight) {
+    static const s8 sArms[2][3] = { { 2, 3, 4 }, { 6, 7, 8 } };
+    Vec3s* joints = this->skelAnime.jointTable;
+    GdfMat3 root, tmp, chest, shoulder, upper, fore, local;
+    s32 side;
+
+    if (weight <= 0.0f) {
+        return;
+    }
+    BossGanon_Pg_FromRot(&joints[1 + 0], root);
+    BossGanon_Pg_FromRot(&joints[1 + 1], tmp);
+    BossGanon_Pg_Mul(root, tmp, chest, false);
+    for (side = 0; side < 2; side++) {
+        f32 dir[3] = { (side == 0) ? 0.12f : -0.12f, GdfTune("zwei.rig.aim_up", -0.05f), 1.0f };
+        f32 l = sqrtf(SQ(dir[0]) + SQ(dir[1]) + SQ(dir[2]));
+
+        dir[0] /= l, dir[1] /= l, dir[2] /= l;
+        BossGanon_Pg_FromRot(&joints[1 + sArms[side][0]], tmp);
+        BossGanon_Pg_Mul(chest, tmp, shoulder, false);
+        BossGanon_Pg_FromRot(&joints[1 + sArms[side][1]], tmp);
+        BossGanon_Pg_Mul(shoulder, tmp, upper, false);
+        BossGanon_Player_SwingBoneToward(upper, dir, weight);
+        BossGanon_Pg_FromRot(&joints[1 + sArms[side][2]], tmp);
+        BossGanon_Pg_Mul(upper, tmp, fore, false);
+        BossGanon_Player_SwingBoneToward(fore, dir, weight);
+        BossGanon_Pg_Mul(shoulder, upper, local, true);
+        BossGanon_Pg_ToRot(local, &joints[1 + sArms[side][1]]);
+        BossGanon_Pg_Mul(upper, fore, local, true);
+        BossGanon_Pg_ToRot(local, &joints[1 + sArms[side][2]]);
+    }
+}
+
+static void BossGanon_Player_ZweiPose(BossGanon* this, PlayState* play) {
+    // (ZM_*: 1 jab, 2 cross, 3 hook, 4 uppercut, 5 spin, 6 whip, 7 flying knee, 8 execution, 9 back kick, 10 knee,
+    //  11 sweep)
+    static const ZweiMoveClip sMoves[12] = {
+        { NULL, 0, 0, 0, 0 },
+        { sGdfClipFistJabCross, ARRAY_COUNT(sGdfClipFistJabCross), 0, 12, 18 },   // jab
+        { sGdfClipFistJabCross, ARRAY_COUNT(sGdfClipFistJabCross), 14, 22, 40 },  // cross
+        { sGdfClipFistHook, ARRAY_COUNT(sGdfClipFistHook), 0, 14, 39 },           // hook
+        { sGdfClipFistUppercut, ARRAY_COUNT(sGdfClipFistUppercut), 0, 17, 40 },   // uppercut
+        { sGdfClipSpin, ARRAY_COUNT(sGdfClipSpin), 0, 18, 39 },                   // spinning roundhouse
+        { sGdfClipFistHook, ARRAY_COUNT(sGdfClipFistHook), 0, 14, 39 },           // pistol-whip
+        { sGdfClipJump, ARRAY_COUNT(sGdfClipJump), 0, 8, 20 },                    // flying knee
+        { sGdfClipStomp, ARRAY_COUNT(sGdfClipStomp), 0, 22, 56 },                 // the execution
+        { sGdfClipSwdKick, ARRAY_COUNT(sGdfClipSwdKick), 0, 20, 52 },             // back kick
+        { sGdfClipKick, ARRAY_COUNT(sGdfClipKick), 0, 10, 21 },                   // knee
+        { sGdfClipSpin, ARRAY_COUNT(sGdfClipSpin), 0, 12, 39 },                   // sweep
+    };
+    Vec3s* joints = this->skelAnime.jointTable;
+    const s16* own = ZweiRig_OwnJoints();
+    f32 vy = 0.0f;
+    s32 air = Zwei_RigAir(&vy);
+    f32 t;
+    f32 hit;
+    f32 len;
+    s32 mv = Zwei_RigMove(&t, &hit, &len);
+    s32 i;
+
+    (void)play;
+    // In the air: his own pose, and the jump clip by how fast he's rising (up its first rows, the top, then down)
+    if (air || !this->playerGrounded) {
+        f32 row = air ? (10.0f - vy * GdfTune("zwei.rig.jump_rows", 1.2f)) : 13.0f;
+
+        for (i = 1; i <= GDF_LIMB_COUNT_PLAYER; i++) {
+            joints[i].x = own[i * 3 + 0];
+            joints[i].y = own[i * 3 + 1];
+            joints[i].z = own[i * 3 + 2];
+        }
+        BossGanon_Player_ZweiOneShot(this, sGdfClipJump, ARRAY_COUNT(sGdfClipJump), CLAMP(row, 3.0f, 17.0f), 1.0f);
+    }
+    // His move: into the clip over its first 2 frames, out over its last 4
+    if ((mv > 0) && (mv < 12) && (sMoves[mv].clip != NULL)) {
+        const ZweiMoveClip* m = &sMoves[mv];
+        f32 row;
+        f32 w = CLAMP(t / 2.0f, 0.0f, 1.0f) * CLAMP((len - t) / 4.0f, 0.0f, 1.0f);
+
+        hit = MAX(hit, 1.0f);
+        if (t <= hit) {
+            row = m->r0 + (m->rHit - m->r0) * (t / hit);
+        } else {
+            row = m->rHit + (m->rEnd - m->rHit) * CLAMP((t - hit) / MAX(len - hit, 1.0f), 0.0f, 1.0f);
+        }
+        BossGanon_Player_ZweiOneShot(this, m->clip, m->count, row, w);
+    } else if (Zwei_GunsOut()) {
+        BossGanon_Player_ZweiAim(this, 1.0f);
+    }
 }
 
 // The attack's frame to the clip's, through the keys
@@ -17769,7 +17927,30 @@ void BossGanon_Player_LightStun(BossGanon* this, PlayState* play) {
     }
 }
 
+static void BossGanon_Player_Update_Impl2(Actor* thisx, PlayState* play);
+static void BossGanon_Player_ZweiPose(BossGanon* this, PlayState* play);
+
+// oot-z: with Zwei on his skeleton, B, R, L and the D-pad are Zwei's (his moves run on Link, ZweiMode.cpp): Ganondorf
+// doesn't see them. Then Zwei's pose for the move under way goes over whatever Ganondorf's update left.
 static void BossGanon_Player_Update_Impl(Actor* thisx, PlayState* play) {
+    BossGanon* this = (BossGanon*)thisx;
+
+    if ((this == sPlayerGanondorf) && ZweiRig_Active()) {
+        Input saved = play->state.input[0];
+        u16 mask = BTN_B | BTN_R | BTN_L | BTN_DUP | BTN_DDOWN | BTN_DLEFT | BTN_DRIGHT;
+
+        play->state.input[0].cur.button &= ~mask;
+        play->state.input[0].press.button &= ~mask;
+        play->state.input[0].rel.button &= ~mask;
+        BossGanon_Player_Update_Impl2(thisx, play);
+        play->state.input[0] = saved;
+        BossGanon_Player_ZweiPose(this, play);
+        return;
+    }
+    BossGanon_Player_Update_Impl2(thisx, play);
+}
+
+static void BossGanon_Player_Update_Impl2(Actor* thisx, PlayState* play) {
     BossGanon* this = (BossGanon*)thisx;
     Player* player = GET_PLAYER(play);
     Input* input = &play->state.input[0];
