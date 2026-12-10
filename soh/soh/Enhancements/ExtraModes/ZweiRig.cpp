@@ -198,8 +198,12 @@ extern "C" void ZweiRig_Draw(PlayState* play, Actor* actor, MtxF* limbWorld, f32
     for (s32 i = 0; i < n; i++) {
         lowest = MIN(lowest, p[i][1]);
     }
-    // (on the ground: his soles on the floor; in the air: lifted as he was when he left it)
-    if (grounded) {
+    // (on the ground: his soles on the floor; in the air: carried up with the skeleton, lifted as he was when he left
+    //  the ground. Ganondorf's puppet can count himself grounded while Link is up on Zwei's own jumps: Link's feet and
+    //  Zwei's jump decide)
+    f32 airVy;
+    bool onGround = grounded && ((player->actor.bgCheckFlags & BGCHECKFLAG_GROUND) != 0) && !Zwei_RigAir(&airVy);
+    if (onGround) {
         sGround = floorY - lowest;
     }
     // (his height at Ganondorf's scale was measured at 0.01: if the mode sizes Ganondorf, the same height still)

@@ -4633,7 +4633,8 @@ void BossGanon_PostLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3s* 
     if (GDF_IS_PLAYER(this)) {
         s32 set = -1;
 
-        if (!sGdfPgCapture) {
+        // (oot-z: not on Zwei: it was left floating where Ganondorf's thigh is)
+        if (!sGdfPgCapture && !((this == sPlayerGanondorf) && ZweiRig_Active())) {
             BossGanon_Player_DrawKnife(this, play, limbIndex);
         }
         switch (limbIndex) {
@@ -4697,7 +4698,8 @@ void BossGanon_PostLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3s* 
         OPEN_DISPS(play->state.gfxCtx);
 
         Matrix_MultVec3f(&D_808E4DB8, &this->unk_208);
-        if (!sGdfPgCapture && !BossGanon_Player_HeadHidden(this, play)) {
+        if (!sGdfPgCapture && !BossGanon_Player_HeadHidden(this, play) &&
+            !((this == sPlayerGanondorf) && ZweiRig_Active())) { // (oot-z: Zwei has his own face)
             // SoH: "Play as Ganondorf", he blinks: his glowing eyes squeezed shut toward their middle line (his head
             // limb's y runs down his face; the eyes span y -146 to 133 about -10), shut for two frames
             f32 open = GDF_IS_PLAYER(this) ? BossGanon_Player_EyesOpen() : 1.0f;
